@@ -1,0 +1,72 @@
+:root {
+  --bg: #f4f6f9; --card: #fff; --ink: #1b2330; --sub: #5d6a7c; --line: #e2e7ee;
+  --accent: #0b3a6e; --hit: #0f8a4a; --miss: #b23b3b; --live: #d9480f;
+  --w1: #fff; --w2: #222; --w3: #e03131; --w4: #1c7ed6; --w5: #f2c200; --w6: #2f9e44;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  background: var(--bg); color: var(--ink); font-size: 15px; line-height: 1.5;
+  padding-bottom: env(safe-area-inset-bottom); }
+a { color: inherit; text-decoration: none; }
+header.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center;
+  justify-content: space-between; background: var(--accent); color: #fff;
+  padding: calc(env(safe-area-inset-top) + 10px) 14px 10px; }
+.brand { font-weight: 700; font-size: 17px; }
+nav a { margin-left: 14px; opacity: .75; }
+nav a.on { opacity: 1; font-weight: 700; border-bottom: 2px solid #fff; }
+.updated { font-size: 12px; color: var(--sub); padding: 6px 14px; }
+main { padding: 0 10px 10px; max-width: 760px; margin: 0 auto; }
+h2 { font-size: 16px; margin: 16px 4px 8px; }
+h3 { font-size: 14px; margin: 14px 0 6px; }
+.card { background: var(--card); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.venue-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.venue-h .name { font-weight: 700; font-size: 16px; }
+.tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #eef2f7; color: var(--sub); }
+.tag.g { background: #fff3bf; color: #7a5b00; }
+.tag.live { background: #ffe8dc; color: var(--live); }
+.sub { color: var(--sub); font-size: 12px; }
+.race-row { display: grid; grid-template-columns: 44px 44px 1fr auto; gap: 6px; align-items: center;
+  padding: 8px 0; border-top: 1px solid var(--line); }
+.race-row:first-of-type { border-top: 0; }
+.rno { font-weight: 700; }
+.dl { font-variant-numeric: tabular-nums; color: var(--sub); font-size: 13px; }
+.pk { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.res { font-size: 12px; text-align: right; white-space: nowrap; }
+.hit { color: var(--hit); font-weight: 700; }
+.miss { color: var(--miss); }
+.done { opacity: .75; }
+.soon .dl { color: var(--live); font-weight: 700; }
+.waku { display: inline-block; width: 20px; height: 20px; line-height: 20px; text-align: center;
+  border-radius: 3px; font-weight: 700; font-size: 12px; border: 1px solid #ccc; }
+.w1 { background: var(--w1); color: #000; } .w2 { background: var(--w2); color: #fff; }
+.w3 { background: var(--w3); color: #fff; } .w4 { background: var(--w4); color: #fff; }
+.w5 { background: var(--w5); color: #000; } .w6 { background: var(--w6); color: #fff; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 5px 3px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+th { color: var(--sub); font-weight: 500; font-size: 11px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.boats td { font-size: 12.5px; }
+.boats .nm { font-weight: 600; font-size: 13px; }
+.bar { position: relative; height: 16px; background: #eef2f7; border-radius: 3px; min-width: 64px; }
+.bar i { position: absolute; left: 0; top: 0; bottom: 0; background: #4c8bd6; border-radius: 3px; }
+.bar b { position: absolute; right: 4px; top: 0; font-size: 11px; line-height: 16px; }
+.reasons { font-size: 11px; color: var(--sub); }
+.picks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.picks .card { margin: 0; }
+.pick { display: flex; justify-content: space-between; padding: 3px 0; font-variant-numeric: tabular-nums; }
+.pick .c { font-weight: 700; letter-spacing: .5px; }
+.band { font-size: 11px; padding: 0 5px; border-radius: 3px; margin-right: 4px; }
+.band.本命 { background: #d3f9d8; color: #1b6e2a; } .band.中穴 { background: #fff3bf; color: #7a5b00; }
+.band.大穴 { background: #ffe3e3; color: #a02020; }
+.back { display: inline-block; margin: 10px 4px; color: var(--accent); }
+.stats td, .stats th { font-size: 12.5px; }
+footer { font-size: 12px; color: var(--sub); text-align: center; padding: 16px 12px 28px; }
+footer p { margin: 2px 0; }
+footer .src { font-size: 11px; margin-top: 6px; }
+.empty { padding: 24px; text-align: center; color: var(--sub); }
+@media (max-width: 420px) {
+  .picks { grid-template-columns: 1fr; }
+  .hide-s { display: none; }
+}
+.race-row.wide { grid-template-columns: 76px 44px 1fr auto; }

@@ -1,0 +1,76 @@
+# 当日予想の作成・直前情報での更新・翌朝の結果記録、そして GitHub Pages へのデプロイ。
+# GITHUB_TOKEN で push したコミットは別ワークフローを起動しないため、デプロイまで1本でやる。
+name: daily
+
+on:
+  schedule:
+    # 日本時間 6:00〜23:59 に30分ごと（cron はUTC。JST = UTC+9）
+    - cron: "5,35 21-23 * * *"
+    - cron: "5,35 0-14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # 取得済みファイルを次の実行に引き継ぐ（同じファイルを二度取りしない）
+      - uses: actions/cache@v4
+        with:
+          path: cache
+          key: fetch-cache-${{ github.run_id }}
+          restore-keys: fetch-cache-
+
+      - name: 予想・結果の更新
+        run: python -m boatrace.daily
+
+      - name: データをコミット
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/data
+          if git diff --cached --quiet; then
+            echo "変更なし"
+          else
+            git commit -m "data: $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M') 更新"
+            for i in 1 2 3; do
+              git pull --rebase origin "${GITHUB_REF_NAME}" && git push && break
+              sleep 5
+            done
+          fi
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: 取得・検証の失敗があればActionsを失敗にする
+        run: |
+          if [ -s work/errors.txt ]; then
+            echo "::error::取得または検証に失敗しました"
+            cat work/errors.txt
+            exit 1
+          fi

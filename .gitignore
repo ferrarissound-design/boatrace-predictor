@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+# 生データ（LZH）と取り込み後の学習用データはコミットしない
+cache/
+work/
