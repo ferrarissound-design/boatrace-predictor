@@ -101,13 +101,18 @@ function renderRace(jcd, rno) {
     <div class="sub">締切 ${r.deadline}　${esc(v.title)}</div>
     <div class="sub">${r.live
       ? `<span class="tag live">直前情報を反映済み</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
-      : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。締切40分前ごろから順に更新）`}</div>
+      : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。展示が終わったレースから締切までに順に更新）`}</div>
     ${r.result ? `<div style="margin-top:6px">結果 ${combo(r.result.order)} ${r.result.trifecta_yen ? `3連単 ${r.result.trifecta_yen.toLocaleString()}円` : ""} ${esc(r.result.note || "")}</div>` : ""}
   </div>
   <div class="card"><table class="boats"><thead><tr>
     <th>枠</th><th>選手</th><th class="num">勝率<br>全国/当地</th><th class="num hide-s">モーター</th><th class="num">展示</th><th>1着確率</th>
   </tr></thead><tbody>`;
   for (const b of boats) {
+    if (b.scratched) {
+      h += `<tr class="scratched"><td>${waku(b.waku)}</td><td><div class="nm">${esc(b.name)}</div><div class="sub">${esc(b.cls)}</div></td>
+        <td colspan="4" class="sub">欠場</td></tr><tr><td></td><td colspan="5"></td></tr>`;
+      continue;
+    }
     h += `<tr><td>${waku(b.waku)}${b.course && b.course !== b.waku ? `<div class="sub">${b.course}コ</div>` : ""}</td>
       <td><div class="nm">${esc(b.name)}</div><div class="sub">${esc(b.cls)} ${b.age ?? ""}歳 ${b.weight ?? ""}kg</div></td>
       <td class="num">${b.nat_win?.toFixed(2) ?? "-"}<br><span class="sub">${b.loc_win?.toFixed(2) ?? "-"}</span></td>

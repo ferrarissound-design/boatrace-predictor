@@ -4,12 +4,13 @@
   1. 日付が変わっていたら、前日の予想を pending/ に退避し、今日の番組表から朝の予想を作る
   2. pending/ の日について競走成績が出ていれば照合して history/YYYY-MM.json に記録し、
      選手の平均STを更新する
-  3. 締切が近いレースの直前情報を取り、出揃っていれば予想を作り直す（live）
+  3. 締切が近いレースの直前情報を取り、出揃っていれば予想を作り直す（live）。締切後は作り直さない
   4. 締切を過ぎたレースの結果（3連単の組番）を払戻金一覧から取り、的中・不的中を付ける
 失敗は work/errors.txt に書き、ワークフローの最後でActionsを失敗扱いにする。
 """
 import datetime as dt
 import json
+import os
 import sys
 import traceback
 
@@ -23,8 +24,10 @@ from .predict import Predictor
 
 BETS = ("win", "place", "exacta", "quinella", "trifecta")
 LIVE_BEFORE = dt.timedelta(minutes=40)   # 締切の何分前から直前情報を見に行くか
-LIVE_AFTER = dt.timedelta(minutes=30)    # 締切後どこまで見に行くか
+# 締切を過ぎたら予想は作り直さない（買えない時点の予想で成績を付けないため）
+KEEP_DAYS = 3                            # 取得キャッシュを残す日数（Actions のキャッシュを太らせない）
 errors: list[str] = []
+warnings: list[str] = []
 
 
 def jload(p, default=None):
@@ -82,7 +85,7 @@ def refresh_live(T: dict, pred: Predictor, now: dt.datetime):
             if r["live"]:
                 continue
             dl = deadline_of(T["date"], r["deadline"])
-            if not (dl - LIVE_BEFORE <= now <= dl + LIVE_AFTER):
+            if not (dl - LIVE_BEFORE <= now < dl):
                 continue
             try:
                 info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
@@ -95,14 +98,17 @@ def refresh_live(T: dict, pred: Predictor, now: dt.datetime):
             for b in r["boats"]:
                 bi = info["boats"].get(b["waku"], {})
                 if bi.get("toban") and bi["toban"] != b["toban"]:
-                    errors.append(f"直前情報の選手不一致 {v['name']}{r['rno']}R 枠{b['waku']}")
+                    # 選手交代。予想は番組表の選手のデータのまま（失敗扱いにはしない）
+                    warnings.append(f"直前情報の選手不一致 {v['name']}{r['rno']}R 枠{b['waku']}")
                 b["exhibition"] = bi.get("exhibition")
                 b["course"] = bi.get("course")
                 b["tilt"] = bi.get("tilt")
-                boats.append(b)
+                b["scratched"] = bool(bi.get("scratched"))
+                if not b["scratched"]:
+                    boats.append(b)
             res = pred.race(boats, v["jcd"], "live", weather=info["weather"])
             for b in r["boats"]:
-                b["p"] = res["p"][b["waku"] - 1]
+                b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
                 b["reasons"] = res["reasons"].get(b["waku"], [])
             r.update(live=True, live_at=now.isoformat(timespec="minutes"),
                      weather=info["weather"], picks=res["picks"])
@@ -200,6 +206,23 @@ def check(T: dict):
                 errors.append(f"確率の検証に失敗 {v['name']}{r['rno']}R 合計={s:.3f}")
 
 
+def prune_cache(today: dt.date):
+    """古い取得キャッシュを消す（同じ日のうちは二度取りしない、という目的には数日分で足りる）"""
+    import shutil
+    from .config import CACHE
+    limit = today - dt.timedelta(days=KEEP_DAYS)
+    for d in (CACHE / "live").glob("????????"):
+        if d.name < limit.strftime("%Y%m%d"):
+            shutil.rmtree(d, ignore_errors=True)
+    for f in (CACHE / "raw").glob("*/*/*.lzh"):
+        try:
+            fd = dt.datetime.strptime(f.stem[1:], "%y%m%d").date()
+        except ValueError:
+            continue
+        if fd < limit:
+            f.unlink()
+
+
 def main():
     now = dt.datetime.now(JST)
     if len(sys.argv) > 1:  # テスト用: 時刻を指定
@@ -209,6 +232,8 @@ def main():
     tp = DATA / "today.json"
     T = jload(tp)
     try:
+        if os.environ.get("GITHUB_ACTIONS") == "true":  # 手元の3年分のキャッシュは消さない
+            prune_cache(now.date())
         if T is None or T["date"] != today:
             if T is not None and T["venues"]:
                 jsave(DATA / "pending" / f"{T['date']}.json", compact(T))
@@ -226,6 +251,11 @@ def main():
         check(T)
     except Exception:
         errors.append(traceback.format_exc())
+    if T is None:  # 初回に番組表の取得で失敗した場合。何も保存せず失敗にする
+        WORK.mkdir(exist_ok=True)
+        (WORK / "errors.txt").write_text("\n".join(errors))
+        print("ERROR:", *errors, file=sys.stderr)
+        return
     T["updated_at"] = now.isoformat(timespec="seconds")
     if T.get("venues") is not None:
         jsave(tp, T)
@@ -234,6 +264,8 @@ def main():
     jsave(DATA / "history" / "index.json", dict(months=months, updated_at=T["updated_at"]))
     WORK.mkdir(exist_ok=True)
     (WORK / "errors.txt").write_text("\n".join(errors))
+    for e in warnings:
+        print("WARNING:", e, file=sys.stderr)
     for e in errors:
         print("ERROR:", e, file=sys.stderr)
     n_live = sum(r["live"] for v in T["venues"] for r in v["races"])

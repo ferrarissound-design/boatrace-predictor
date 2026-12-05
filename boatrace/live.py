@@ -3,6 +3,7 @@
 - 直前情報: {OFFICIAL}/beforeinfo?rno=R&jcd=JJ&hd=YYYYMMDD
     展示タイム・体重・チルト・スタート展示の進入（コース順に並ぶ）・水面気象
     展示前は展示タイムが空。展示タイムが揃ったページだけキャッシュする（二度取りしない）。
+    欠場艇は <tbody class="is-fs12 is-miss"> になり、展示タイムも進入も空。
 - 払戻金一覧: {OFFICIAL}/pay?hd=YYYYMMDD
     全場・全レースの3連単の結果（着順の組番・払戻・人気）が1ページにある。
 """
@@ -19,7 +20,7 @@ def _clean(s: str) -> str:
 
 def parse_beforeinfo(s: str) -> dict:
     boats = {}
-    for body in re.findall(r'<tbody class="is-fs12[^"]*">(.*?)</tbody>', s, re.S):
+    for cls, body in re.findall(r'<tbody class="(is-fs12[^"]*)">(.*?)</tbody>', s, re.S):
         tds = re.findall(r"<td[^>]*>(.*?)</td>", body, re.S)
         cells = [_clean(t) for t in tds]
         try:
@@ -35,6 +36,7 @@ def parse_beforeinfo(s: str) -> dict:
             exhibition=float(ex.group(1)) if ex else None,
             weight=float(wt.group(1)) if wt else None,
             tilt=float(tilt.group(1)) if tilt else None,
+            scratched="is-miss" in cls.split(),  # 欠場（行が灰色になる）
         )
     # スタート展示：行の順番がコース、数字が枠番
     course = {}
@@ -66,7 +68,9 @@ def parse_beforeinfo(s: str) -> dict:
         weather["weather"] = m.group(1).strip() if m else None
         m = re.search(r"is-wind(\d+)", seg)
         weather["wind_dir_code"] = int(m.group(1)) if m else None
-    ready = len(boats) >= 1 and all(b.get("exhibition") for b in boats.values())
+    # 欠場艇を除いた全艇の展示タイムが出ていれば「出揃った」
+    racing = [b for b in boats.values() if not b["scratched"]]
+    ready = len(racing) >= 2 and all(b.get("exhibition") for b in racing)
     return dict(boats=boats, weather=weather, ready=ready)
 
 
