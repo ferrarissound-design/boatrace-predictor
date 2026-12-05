@@ -1,4 +1,4 @@
-# 段階7：ゆうがやる手作業
+# 段階7：利用者がやる手作業
 
 リポジトリ `ferrarissound-design/boatrace-predictor` はもう作ってあり、コードは Pull Request #2 に push 済み。以下を上から順にやる。
 
