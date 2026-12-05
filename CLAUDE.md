@@ -28,3 +28,10 @@
 - 風向はアイコンのクラスと方位の対応が未確認のため使わない（風速・波高のみ）
 - モデルは pre（朝・枠番＝コース）と live（直前情報あり）の2本。検証：学習〜2025-12-04、検証 2025-12-05〜2026-12-04
 - 確認待ち：公開リポジトリのまま（noindex）でよいか
+- 2026-12-06 見直し（SPEC.md の追補を参照）
+  - 朝予想と直前予想を別々に保存。締切後に取った情報は使わない。成績は朝・直前・1号艇を分けて集計
+  - 直前モデルの検証は「進入=枠番で代用」を正式、「本番進入」は参考値。展示時点の情報での検証は直前情報ページの標本で行う（全件取得はサイトの負荷になるので標本だけ。scripts/exhibition_sample.py）
+  - train.py は既定で検証のみ。model.json の置き換えは --save-model を付けた時だけ
+  - today.json の status（ok / waiting / fetch_error / parse_error / no_races）、attempted_at / fetched_at
+  - 選手交代は出走表ページ（racelist）で取り直し、取れなければ予想保留
+  - テストは `python -m pytest -q tests`（requirements-dev.txt）

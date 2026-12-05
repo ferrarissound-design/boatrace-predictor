@@ -71,3 +71,7 @@ footer .src { font-size: 11px; margin-top: 6px; }
 }
 .race-row.wide { grid-template-columns: 76px 44px 1fr auto; }
 .scratched td{opacity:.5}
+.banner{background:#eef3fa;border:1px solid #c9d7ea;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:14px}
+.banner.warn{background:#fff5e6;border-color:#f0c27a;color:#7a4a00}
+.updated.warn{color:#b35c00;font-weight:600}
+.tag.hold{background:#fde2e1;color:#a4231c}

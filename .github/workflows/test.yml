@@ -1,0 +1,38 @@
+# 自動テスト（公式サイトにはアクセスしない）。Pull Request と main への push で動く。
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "boatrace/**"
+      - "tests/**"
+      - "site/*.js"
+      - "requirements*.txt"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest -q tests
+      - name: 画面のJavaScriptの構文チェック
+        run: |
+          node -e "new Function(require('fs').readFileSync('site/app.js','utf8'))"
+          node -e "new Function(require('fs').readFileSync('site/sw.js','utf8'))"
+      - name: ワークフローの書式チェック
+        run: |
+          pip install pyyaml
+          python -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('.github/workflows/*.yml')]; print('ok')"
