@@ -23,6 +23,8 @@ REASON_GROUP = {
 class Predictor:
     def __init__(self):
         self.m = json.loads((DATA / "model.json").read_text())
+        # 予想を記録する時のモデルの版（学習した日時）
+        self.version = self.m.get("version") or self.m.get("created")
         st = json.loads((DATA / "racer_st.json").read_text())
         self.st = {int(k): v for k, v in st["ema"].items()}
 
@@ -30,6 +32,8 @@ class Predictor:
         """boats: 番組表の各艇（waku, toban, nat_win, loc_win, loc_2r, cls, motor_2r, boat_2r,
         weight, age）＋ live の時は course, exhibition"""
         mdl = self.m["models"][kind]
+        if len(boats) < 2:
+            raise ValueError("出走艇が2艇未満")
         df = pd.DataFrame(boats)
         df["jcd"] = jcd
         df["race_key"] = "r"
