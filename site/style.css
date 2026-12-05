@@ -70,3 +70,4 @@ footer .src { font-size: 11px; margin-top: 6px; }
   .hide-s { display: none; }
 }
 .race-row.wide { grid-template-columns: 76px 44px 1fr auto; }
+.scratched td{opacity:.5}
