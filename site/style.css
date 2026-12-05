@@ -75,3 +75,4 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .banner.warn{background:#fff5e6;border-color:#f0c27a;color:#7a4a00}
 .updated.warn{color:#b35c00;font-weight:600}
 .tag.hold{background:#fde2e1;color:#a4231c}
+#retry { margin-top: 12px; min-height: 44px; padding: 8px 16px; font: inherit; cursor: pointer; }
