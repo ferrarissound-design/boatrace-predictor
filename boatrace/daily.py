@@ -188,6 +188,9 @@ def refresh_live(T: dict, pred: Predictor):
             if subs:
                 try:
                     card = live.racelist(T["date"], v["jcd"], r["rno"])
+                    fetched = clock()
+                    if fetched >= dl:
+                        continue
                     for w in subs:
                         nb = card.get(w)
                         if nb is None or nb["toban"] != info["boats"][w]["toban"]:
@@ -196,6 +199,8 @@ def refresh_live(T: dict, pred: Predictor):
                         if missing:
                             raise ValueError(f"枠{w}の交代後の選手の項目が無い: {missing}")
                 except Exception as e:
+                    if clock() >= dl:
+                        continue
                     warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の情報を取得できず保留: {e}")
                     r.update(hold=dict(reason=HOLD_MSG, at=iso(fetched), detail=str(e)),
                              live=False, live_at=None, pred_live=None)
@@ -229,6 +234,8 @@ def refresh_live(T: dict, pred: Predictor):
                 res = pred.race(racing, v["jcd"], "live", weather=info["weather"])
             except Exception as e:
                 errors.append(f"直前予想 {v['name']}{r['rno']}R: {e}")
+                continue
+            if clock() >= dl:
                 continue
             for b in boats:
                 b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
@@ -473,6 +480,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
     T["schema"] = SCHEMA
     T["status"] = status_of(T)
     T.setdefault("status_detail", None)
+    T["update_failed"] = bool(errors)
     T["attempted_at"] = iso(now)                 # 最終更新試行
     if not errors and status_of(T) in (OK, NO_RACES):
         T["fetched_at"] = iso(now)               # 最終取得成功（この実行の取得がすべて成功）

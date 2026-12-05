@@ -15,10 +15,17 @@ const fmtTime = (iso) => {
   return d.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tokyo" });
 };
 
-async function getJSON(path) {
-  const r = await fetch(path, { cache: "no-cache" });
-  if (!r.ok) throw new Error(path + " " + r.status);
-  return r.json();
+async function getJSON(path, source) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    const r = await fetch(path, { cache: "no-cache", signal: controller.signal });
+    if (!r.ok) throw new Error(path + " " + r.status);
+    if (r.headers.get("X-Offline")) source.cached = true;
+    return await r.json();
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function deadlineDate(date, hhmm) {
@@ -73,7 +80,7 @@ function renderHome() {
     const top = r.picks.trifecta[0];
     const pk = r.hold
       ? '<span class="tag hold">予想保留</span> <span class="sub">選手交代</span>'
-      : `${r.live ? '<span class="tag live">直前</span> ' : ""}本命 ${combo(top.combo)} <span class="sub">${pct(top.p)}</span>`;
+      : `${r.live ? '<span class="tag live">直前</span> ' : ""}最有力 ${combo(top.combo)} <span class="sub">${pct(top.p)}</span>`;
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}</span>
@@ -119,7 +126,7 @@ function renderRace(jcd, rno) {
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
     <span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}</div>
-    <div class="sub">締切 ${r.deadline}　${esc(v.title)}</div>
+    <div class="sub">${TODAY.date}　締切 ${r.deadline} ${Date.now() >= deadlineDate(TODAY.date, r.deadline) ? "（締切済み）" : ""}　${esc(v.title)}</div>
     <div class="sub">${r.live
       ? `<span class="tag live">直前情報を反映済み</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
       : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。展示が終わったレースから締切までに順に更新）`}</div>
@@ -238,13 +245,29 @@ function block(title, days) {
   return h + `</div>`;
 }
 
+let view = 0;
 async function renderStats() {
+  const id = ++view;
   setNav("stats");
-  $app.innerHTML = `<div class="empty">読み込み中…</div>`;
-  let idx;
-  try { idx = await getJSON("data/history/index.json"); } catch { idx = { months: [] }; }
-  if (!idx.months.length) { $app.innerHTML = `<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>`; return; }
-  const months = await Promise.all(idx.months.map((m) => getJSON(`data/history/${m}.json`)));
+  $app.innerHTML = '<div class="empty">読み込み中…</div>';
+  const source = {};
+  try {
+    const idx = await getJSON("data/history/index.json", source);
+    if (id !== view) return;
+    if (!Array.isArray(idx.months)) throw new Error("Invalid history index");
+    const months = await Promise.all(idx.months.map(m => getJSON(`data/history/${m}.json`, source)));
+    if (id !== view) return;
+    const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
+    $app.innerHTML = notice + (months.length ? statsHTML(months)
+      : '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
+  } catch {
+    if (id !== view) return;
+    $app.innerHTML = '<div class="empty" role="alert">成績を読み込めませんでした。<br><button id="retry">もう一度読み込む</button></div>';
+    document.getElementById("retry").onclick = renderStats;
+  }
+}
+
+function statsHTML(months) {
   const days = {};
   months.forEach((M) => Object.assign(days, M.days));
   const all = Object.values(days);
@@ -256,34 +279,71 @@ async function renderStats() {
   h += `<div class="card"><h3>日別（直近31日・表示した予想）</h3><table class="stats">${head()}<tbody>${dk.map((d) => row(d.slice(5), summarize([days[d]]).fin)).join("")}</tbody></table></div>`;
   h += `<div class="sub" style="padding:0 4px">点数は単勝1・複勝1・2連単3・2連複3・3連単6点/レース。返還は100円戻りとして計算。
     「表示した予想」は締切時点で画面に出ていた予想（直前予想があればそれ）。朝予想・直前予想はそれぞれ作った時点の予想で、締切後に作り直したものは含まない。</div>`;
-  $app.innerHTML = h;
+  return h;
 }
 
-// ---------------------------------------------------------------- 起動
+// 起動と表示中の更新
+let warning = "", loading = false;
+function showFreshness() {
+  const el = document.getElementById("updated");
+  const ok = TODAY?.fetched_at || TODAY?.updated_at;
+  const tried = TODAY?.attempted_at;
+  const late = ok && Date.now() - Date.parse(ok) > 40 * 60e3;
+  const msg = warning || (TODAY?.update_failed ? "一部の更新に失敗しました" :
+    late ? "最終成功から40分以上経過" : "");
+  el.textContent = [msg, TODAY && `最終成功 ${fmtTime(ok)}`, tried && `最終試行 ${fmtTime(tried)}`].filter(Boolean).join("　");
+  el.classList.toggle("warn", !!msg || !!(TODAY?.status && !["ok", "no_races"].includes(TODAY.status)));
+}
+
+const page = () => location.hash.replace(/^#\/?/, "").split("/");
+function renderToday() {
+  const [name, venue, race] = page();
+  if (name === "stats") return;
+  if (name === "race") renderRace(venue, race);
+  else renderHome();
+}
+
 async function load() {
+  if (loading) return;
+  loading = true;
+  const source = {};
   try {
-    TODAY = await getJSON("data/today.json");
-    const ok = TODAY.fetched_at || TODAY.updated_at;
-    const tried = TODAY.attempted_at;
-    const late = ok && tried && new Date(tried) - new Date(ok) > 40 * 60e3;
-    const el = document.getElementById("updated");
-    el.textContent = `最終取得: ${fmtTime(ok)}${tried && tried !== ok ? `（更新確認: ${fmtTime(tried)}）` : ""}`;
-    el.classList.toggle("warn", !!late || (TODAY.status && TODAY.status !== "ok" && TODAY.status !== "no_races"));
-  } catch (e) {
-    document.getElementById("updated").textContent = "データを読み込めませんでした";
+    const data = await getJSON("data/today.json", source);
+    if (!Array.isArray(data?.venues)) throw new Error("Invalid races");
+    TODAY = data;
+    warning = source.cached ? "通信できないため保存済みデータを表示中" : "";
+  } catch {
+    warning = TODAY ? "取得失敗。前回のデータを表示中" : "データを読み込めませんでした";
+  } finally {
+    loading = false;
   }
+  showFreshness();
+  renderToday();
 }
 
 function route() {
-  const h = location.hash.replace(/^#\/?/, "").split("/");
-  if (h[0] === "race") renderRace(h[1], h[2]);
-  else if (h[0] === "stats") renderStats();
-  else renderHome();
+  ++view;
+  if (page()[0] === "stats") renderStats();
+  else renderToday();
   window.scrollTo(0, 0);
 }
 
+// 締切は端末の時計で毎分判定。公開JSONの再取得は5分ごと。
+function tick() {
+  if (document.visibilityState === "visible") {
+    showFreshness();
+    renderToday();
+  }
+  setTimeout(tick, 60000 - Date.now() % 60000);
+}
 window.addEventListener("hashchange", route);
-document.addEventListener("visibilitychange", async () => {
-  if (document.visibilityState === "visible") { await load(); if (!location.hash.startsWith("#/stats")) route(); }
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    renderToday();
+    load();
+  }
 });
-load().then(route);
+setInterval(() => { if (document.visibilityState === "visible") load(); }, 300000);
+setTimeout(tick, 60000 - Date.now() % 60000);
+if (page()[0] === "stats") renderStats();
+load();

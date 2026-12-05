@@ -28,6 +28,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q tests
+      - run: node --test tests/app.test.cjs
       - name: 画面のJavaScriptの構文チェック
         run: |
           node -e "new Function(require('fs').readFileSync('site/app.js','utf8'))"

@@ -342,3 +342,31 @@ def test_settle_ignores_live_picks_of_held_race(env):
     daily.run(at("07:00", "2026-12-07"))
     d = json.loads((env.data / "history" / "2026-12.json").read_text())["days"][DATE]
     assert d["hold"] == 1 and d["pred_live"]["races"] == 0 and d["pred_pre"]["races"] == 1
+
+
+def test_partial_failure_keeps_last_success_until_recovery(env):
+    first = daily.run(at("09:25"))
+    env.before[(4, 1)] = OSError("offline")
+    failed = daily.run(at("09:35"))
+    assert failed["update_failed"]
+    assert failed["fetched_at"] == first["fetched_at"] != failed["attempted_at"]
+    env.before[(4, 1)] = before()
+    recovered = daily.run(at("09:50"))
+    assert not recovered["update_failed"]
+    assert recovered["fetched_at"] == recovered["attempted_at"]
+
+
+def test_late_substitution_lookup_preserves_last_prediction(env, monkeypatch):
+    env.before[(4, 1)] = before()
+    daily.run(at("09:30"))
+    previous = races_of(env.today())[0]
+    env.before[(4, 1)] = before(subs={3: 5999})
+
+    def slow_card(*args):
+        daily._offset += daily.dt.timedelta(minutes=3)
+        raise OSError("timeout")
+
+    monkeypatch.setattr(daily.live, "racelist", slow_card)
+    race = races_of(daily.run(at("09:58")))[0]
+    assert not race["hold"]
+    assert race["pred_live"] == previous["pred_live"]

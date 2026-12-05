@@ -1,5 +1,5 @@
 // ページ本体はキャッシュ優先（裏で取り直して次回から新しい版に）、data/*.json はネットワーク優先
-const VERSION = "v3";
+const VERSION = "v4";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const SHELL_CACHE = "shell-" + VERSION;
@@ -24,7 +24,13 @@ self.addEventListener("fetch", (e) => {
         caches.open("data").then((c) => c.put(e.request, copy));
       }
       return res;
-    }).catch(() => caches.match(e.request)));
+    }).catch(async () => {
+      const hit = await caches.match(e.request);
+      if (!hit) return Response.error();
+      return new Response(hit.body, { headers: {
+        "Content-Type": "application/json", "X-Offline": "1"
+      } });
+    }));
     return;
   }
   // キャッシュがあればそれを返し、同時にネットワークから取り直してキャッシュを更新する
