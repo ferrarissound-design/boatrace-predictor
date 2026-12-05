@@ -1,0 +1,65 @@
+"""保存済みのモデル（site/data/model.json）で、1レース分の確率と買い目を出す。"""
+import json
+
+import numpy as np
+import pandas as pd
+
+from .config import DATA
+from .features import raw_features
+from .model import picks, softmax_masked
+
+# 根拠の表示でまとめる特徴量
+REASON_GROUP = {
+    **{f"c{k}": "コース（この場の1着率込み）" for k in range(2, 7)},
+    "vc": "コース（この場の1着率込み）",
+    "A1": "級別", "A2": "級別", "B2": "級別",
+    "loc_win": "当地勝率", "loc_missing": "当地勝率",
+    "avg_st": "平均ST", "st_missing": "平均ST",
+    "ex_diff": "展示タイム", "ex_best": "展示タイム",
+    "wind_c1": "風・波とコース", "wind_out": "風・波とコース", "wave_c1": "風・波とコース",
+}
+
+
+class Predictor:
+    def __init__(self):
+        self.m = json.loads((DATA / "model.json").read_text())
+        st = json.loads((DATA / "racer_st.json").read_text())
+        self.st = {int(k): v for k, v in st["ema"].items()}
+
+    def race(self, boats: list[dict], jcd: int, kind: str, weather: dict | None = None) -> dict:
+        """boats: 番組表の各艇（waku, toban, nat_win, loc_win, loc_2r, cls, motor_2r, boat_2r,
+        weight, age）＋ live の時は course, exhibition"""
+        mdl = self.m["models"][kind]
+        df = pd.DataFrame(boats)
+        df["jcd"] = jcd
+        df["race_key"] = "r"
+        df["avg_st"] = [self.st.get(int(t), np.nan) for t in df["toban"]]
+        for c in ("course", "exhibition"):
+            if c not in df:
+                df[c] = np.nan
+        df["wind"] = (weather or {}).get("wind")
+        df["wave"] = (weather or {}).get("wave")  # cm（成績ファイルと同じ単位）
+        df[["wind", "wave"]] = df[["wind", "wave"]].astype(float)
+        X = raw_features(df, kind, mdl["venue_course"], self.m["st_mean"])
+        feats = mdl["features"]
+        W = mdl["weights"]
+        Z = np.column_stack([(X[f].values - W[f]["mean"]) / W[f]["sd"] for f in feats])
+        w = np.array([W[f]["w"] for f in feats])
+        S = np.full((1, 6), 0.0)
+        Mk = np.zeros((1, 6), dtype=bool)
+        slots = df["waku"].values - 1
+        S[0, slots] = Z @ w
+        Mk[0, slots] = True
+        p = softmax_masked(S, Mk)[0]
+        # 根拠: 各艇について「レース平均との差 × 重み」を関係する特徴量ごとにまとめ、
+        # 大きい順に上位3つ
+        contrib = (Z - Z.mean(axis=0)) * w
+        groups = {}
+        for k, f in enumerate(feats):
+            groups.setdefault(REASON_GROUP.get(f, W[f]["label"]), []).append(k)
+        reasons = {}
+        for i, wk in enumerate(df["waku"]):
+            g = sorted(((name, float(contrib[i, ks].sum())) for name, ks in groups.items()),
+                       key=lambda x: -x[1])[:3]
+            reasons[int(wk)] = [dict(f=name, v=round(v, 3)) for name, v in g if v > 0.02]
+        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=picks(p))
