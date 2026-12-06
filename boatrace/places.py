@@ -48,24 +48,47 @@ def fit_stage(x, order, rank, l2=1.0):
                 bias=result.x[d:].reshape(rank, 6, 6).tolist())
 
 
-def probabilities(x, first, second=None, third=None):
+def probabilities(x, first, second=None, third=None, *, win=None, active=None):
     """6艇の全120通りを列挙する。両段を省略すると現行Harvilleと等価。"""
     if (second is None) != (third is None):
         raise ValueError("2着と3着のモデルはセットで指定してください")
-    win = softmax(x @ first, axis=1)
+    # 本番では既存の朝／直前モデルの1着分布をそのまま使う。
+    active = np.ones(6, dtype=bool) if active is None else np.asarray(active, dtype=bool)
+    if active.sum() < 3:
+        raise ValueError("3連単には3艇以上必要です")
+    if win is None:
+        win = softmax(np.where(active, x @ first, -np.inf), axis=1)
     s2 = x @ (second["weights"] if second else first)
     s3 = x @ (third["weights"] if third else first)
     b2 = np.asarray(second["bias"] if second else np.zeros((1, 6, 6)))
     b3 = np.asarray(third["bias"] if third else np.zeros((2, 6, 6)))
-    out = np.empty((len(x), 6, 6, 6))
-    for i in range(6):
+    out = np.zeros((len(x), 6, 6, 6))
+    for i in np.flatnonzero(active):
         scores = s2 + b2[0, i]
+        scores[:, ~active] = -np.inf
         scores[:, i] = -np.inf
         pair = win[:, i, None] * softmax(scores, axis=1)
-        for j in range(6):
+        for j in np.flatnonzero(active):
             if i == j:
                 continue
             scores = s3 + b3[0, i] + b3[1, j]
+            scores[:, ~active] = -np.inf
             scores[:, [i, j]] = -np.inf
             out[:, i, j, :] = pair[:, j, None] * softmax(scores, axis=1)
     return out[(slice(None), *ORDERS.T)]
+
+
+def joint_markets(probs, active):
+    """3連単の同時分布を合計し、各券種の確率を整合させる。"""
+    if not np.isfinite(probs).all() or (probs < 0).any() or not np.isclose(probs.sum(), 1):
+        raise ValueError("着順確率が不正です")
+    tri = {order: float(p) for order, p in zip(PERMS3, probs) if all(active[i] for i in order)}
+    ex, qu = {}, {}
+    top2 = np.zeros(6)
+    for (i, j, _), p in tri.items():
+        pair = min(i, j), max(i, j)
+        ex[i, j] = ex.get((i, j), 0.) + p
+        qu[pair] = qu.get(pair, 0.) + p
+        top2[i] += p
+        top2[j] += p
+    return ex, qu, tri, top2

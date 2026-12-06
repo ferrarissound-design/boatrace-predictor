@@ -147,7 +147,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             # 画面に出す「今の予想」（直前予想があればそれ、なければ朝の予想）
             live=False, live_at=None, weather=None, hold=None, boats=boats, picks=res["picks"],
             # 記録用：朝の予想と直前予想を別々に残す
-            pred_pre=dict(at=iso(now), model=pred.version, p=res["p"], picks=res["picks"]),
+            pred_pre=dict(at=iso(now), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
              venues=sorted(by_v.values(), key=lambda v: v["jcd"]))
@@ -243,7 +243,7 @@ def refresh_live(T: dict, pred: Predictor):
             r["boats"] = boats
             r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                      hold=None,
-                     pred_live=dict(at=iso(fetched), model=pred.version, p=res["p"], picks=res["picks"],
+                     pred_live=dict(at=iso(fetched), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
                                     exhibition=used, weather=info["weather"]))
 
 
@@ -296,6 +296,8 @@ def compact(T: dict) -> dict:
                 pre, lv = (None, r["picks"]) if r["live"] else (r["picks"], None)
             races.append(dict(jcd=v["jcd"], rno=r["rno"], hold=bool(r.get("hold")),
                               pre=_combos(pre), live=_combos(lv),
+                              places_pre=(r.get("pred_pre") or {}).get("places_model"),
+                              places_live=(r.get("pred_live") or {}).get("places_model"),
                               pre_at=(r.get("pred_pre") or {}).get("at"),
                               live_at=(r.get("pred_live") or {}).get("at"),
                               model=(r.get("pred_pre") or {}).get("model")))
@@ -359,7 +361,8 @@ def settle_day(P: dict) -> bool:
             continue
         ref = refund.get(k, set())
         o = order.get(k, {})
-        rec = dict(j=r["jcd"], r=r["rno"], l=int(lv is not None), h=int(bool(r.get("hold"))),
+        rec = dict(j=r["jcd"], r=r["rno"], places_pre=r.get("places_pre"),
+                   places_live=r.get("places_live"), l=int(lv is not None), h=int(bool(r.get("hold"))),
                    o="-".join(str(o[i]) for i in (1, 2, 3)) if len(o) == 3 else None)
         day["races"] += 1
         day["live"] += int(lv is not None)

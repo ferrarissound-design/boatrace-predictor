@@ -72,3 +72,44 @@ def test_parquet_to_report(tmp_path, monkeypatch):
     e.loc[1, "finish"] = 1
     _, order = cp.complete(e.iloc[:-1])
     assert len(order) == 10
+
+
+def test_production_activation(env, monkeypatch, tmp_path):
+    from boatrace import daily, predict, train_places
+    from conftest import at, before
+
+    # 保存済みの朝予想を保ち、係数導入後の直前予想と翌朝から切り替える。
+    old = daily.run(at("07:00"))["venues"][0]["races"][0]["pred_pre"]
+    assert old["places_model"] is None
+    _, boats = program()
+    _, finishes = results()
+    frame = pd.DataFrame([dict(b, **e, race_key=str(b["rno"]), avg_st=.15)
+                          for b, e in zip(boats, finishes)])
+    monkeypatch.setattr(train_places, "load", lambda: (None, frame, None))
+    monkeypatch.setattr(train_places, "DATA", env.data)
+    train_places.main()
+    pred = predict.Predictor()
+    # 入力順に依存せず、従来の1着分布を維持する。
+    pre = pred.race(boats[:6][::-1], 4, "pre")
+    assert pre["p"] == old["p"]
+    assert pre["places_model"] and pre["picks"]["trifecta"] != old["picks"]["trifecta"]
+    env.before[(4, 1)] = before(scratched=(2,))
+    today = daily.run(at("09:40"))
+    race = today["venues"][0]["races"][0]
+    assert race["pred_pre"] == old
+    assert race["pred_live"]["places_model"] == pred.places_id
+    assert daily.compact(today)["races"][0]["places_live"] == pred.places_id
+    for tickets in race["picks"].values():
+        assert all("2" not in t["combo"] for t in tickets)
+
+
+def test_masked_joint_markets():
+    from boatrace.places import joint_markets
+    active = np.array([True, False, True, True, False, True])
+    p = np.array([[.4, 0, .3, .2, 0, .1]])
+    joint = probabilities(np.zeros((1, 6, 1)), [0], win=p, active=active)[0]
+    ex, qu, tri, top = joint_markets(joint, active)
+    assert (len(ex), len(qu), len(tri)) == (12, 6, 24)
+    np.testing.assert_allclose([sum(ex.values()), sum(qu.values()), sum(tri.values()), sum(top)],
+                               [1, 1, 1, 2])
+    np.testing.assert_allclose([sum(v for k, v in tri.items() if k[0] == i) for i in range(6)], p[0])
