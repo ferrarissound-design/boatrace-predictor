@@ -36,4 +36,9 @@
   - 選手交代は出走表ページ（racelist）で取り直し、取れなければ予想保留
   - テストは `python -m pytest -q tests`（requirements-dev.txt）
 
+- 2026-12-06 Actions の起動方法を変更（daily.yml）
+  - GitHub の schedule が間引かれ、予定22回のうち2回しか動かなかったため、各回の next ジョブが次の更新時刻（JST 6:05〜23:35 の毎時5分・35分。boatrace/chain.py）まで待って workflow_dispatch で次の回を起動する。夜は wait_only の回を1回はさむ。schedule は再開用の保険として残す
+  - checkout は起動時点のコミットではなく最新の main から始める（再実行や待ちに並んだ回が古い today.json から始まり、push で必ず衝突していた）
+  - push は scripts/commit_data.sh。失敗したら rebase を取り消して失敗扱いにし、デプロイしない（以前は失敗しても成功扱いで、衝突マーカー入りの today.json を公開しうる流れだった）
+- 節タイトルは「ボートレース」で始まる行だけを見出しとして除く（タイトル自体に「ボートレース」が入ることがある）。レースの行まで来たら探すのをやめる
 - 朝の3連単の比較実験は `python -m boatrace.compare_places`。手順は docs/VALIDATION.md 末尾。本番用は Train places で全期間を学習。係数が入った後の新規予想に自動適用する。
