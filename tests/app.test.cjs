@@ -53,3 +53,17 @@ test("遅れて届いた成績で一覧を上書きしない",async()=>{
   await pending;
   assert.equal(app.innerHTML,before);
 });
+
+test("更新ボタンでその場で読み直す",async()=>{
+  const paths=[];
+  const {app,run}=screen(async path=>{paths.push(path);return json({date:"2026-12-07",
+    fetched_at:"2026-12-07T06:08:00+09:00",venues:[{jcd:1,name:"桐生",title:"t",races:[]}]});});
+  run('location.hash="#/";var B={textContent:"更新"}');
+  const done=run("reloadNow(B)");
+  assert.equal(run("B.disabled"),true);
+  await done;
+  assert.deepEqual(paths,["data/today.json"]);
+  assert.match(app.innerHTML,/2026\/12\/07 開催 1場/);
+  assert.equal(run("B.disabled"),false);
+  assert.equal(run("B.textContent"),"更新");
+});

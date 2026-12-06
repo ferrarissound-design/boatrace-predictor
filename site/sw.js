@@ -1,5 +1,5 @@
 // ページ本体はキャッシュ優先（裏で取り直して次回から新しい版に）、data/*.json はネットワーク優先
-const VERSION = "v5";
+const VERSION = "v6";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const SHELL_CACHE = "shell-" + VERSION;
