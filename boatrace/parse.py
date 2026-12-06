@@ -49,15 +49,30 @@ def _bs(b: bytes, a: int, z: int | None = None) -> str:
     return b[a:z].decode("cp932", errors="replace")
 
 
+# 場ごとの見出し（K・Bとも同じ並び。2026-12-05のK、2026-12-06のBで確認）:
+#   ボートレース三 国   12月 6日  福井新聞社杯第30回  第 1日   ← Bの1行目（Kは「三 国[成績] ...」）
+#   *** 番組表 ***
+#   福井新聞社杯第30回三国ボートレース大賞                      ← 節タイトル
+#   第 1日          2026年12月 6日                  ボートレース三 国
+#   -内容については主催者発行のものと照合して下さい-
+# その後にレース（Kは先に払戻金の一覧「1R  1-2-3 ...」）が続く。
+# タイトル自体に「ボートレース」が入ることがある（〇〇ボートレース大賞、ボートレースダービーなど）ので、
+# 「ボートレース」で始まる行だけを見出しとして除く。レースの行まで来たら探すのをやめる
+_NOT_TITLE = re.compile(r"^ボートレース|\[成績\]|^\*|^-|内容について|^第\s*\d+\s*日")
+_RACE_LINE = re.compile(r"^\d+R\s|^\[払戻金\]")
+
+
 def _title(lines) -> tuple[str, int | None]:
     """節タイトルと「第N日」。"""
     title, day = "", None
     for b in lines[:12]:
         s = nfkc(_bs(b, 0))
+        if _RACE_LINE.match(s):
+            break
         m = re.search(r"第\s*(\d+)\s*日", s)
         if m and day is None:
             day = int(m.group(1))
-        if not title and s and not re.search(r"ボートレース|＊|\*|内容について|第\s*\d+\s*日|\[成績\]", s):
+        if not title and s and not _NOT_TITLE.search(s):
             title = s
     return re.sub(r"\s+", " ", title), day
 
