@@ -35,3 +35,5 @@
   - today.json の status（ok / waiting / fetch_error / parse_error / no_races）、attempted_at / fetched_at
   - 選手交代は出走表ページ（racelist）で取り直し、取れなければ予想保留
   - テストは `python -m pytest -q tests`（requirements-dev.txt）
+
+- 朝の3連単の比較実験は `python -m boatrace.compare_places`。手順は docs/VALIDATION.md 末尾。公開モデルは維持。実データの比較は未実施。
