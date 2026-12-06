@@ -1,4 +1,5 @@
 """保存済みのモデル（site/data/model.json）で、1レース分の確率と買い目を出す。"""
+import hashlib
 import json
 
 import numpy as np
@@ -6,6 +7,7 @@ import pandas as pd
 
 from .config import DATA
 from .features import raw_features
+from .places import probabilities, joint_markets
 from .model import picks, softmax_masked
 
 # 根拠の表示でまとめる特徴量
@@ -25,6 +27,13 @@ class Predictor:
         self.m = json.loads((DATA / "model.json").read_text())
         # 予想を記録する時のモデルの版（学習した日時）
         self.version = self.m.get("version") or self.m.get("created")
+        path = DATA / "places_model.json"
+        self.places = None
+        self.places_id = None
+        if path.exists():
+            raw = path.read_bytes()
+            self.places = json.loads(raw)
+            self.places_id = hashlib.sha256(raw).hexdigest()[:16]
         st = json.loads((DATA / "racer_st.json").read_text())
         self.st = {int(k): v for k, v in st["ema"].items()}
 
@@ -66,4 +75,20 @@ class Predictor:
             g = sorted(((name, float(contrib[i, ks].sum())) for name, ks in groups.items()),
                        key=lambda x: -x[1])[:3]
             reasons[int(wk)] = [dict(f=name, v=round(v, 3)) for name, v in g if v > 0.02]
-        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=picks(p))
+        markets = None
+        if self.places is not None and len(boats) >= 3:
+            m = self.places
+            # 先着枠の補正は枠番基準。直前の展示・気象は1着分布に反映済み。
+            raw = raw_features(df.fillna(m["fill"]), "pre", m["venue_course"], m["st_mean"])
+            z = (raw[m["features"]].to_numpy() - m["mean"]) / m["sd"]
+            x = np.zeros((1, 6, z.shape[1]))
+            x[0, slots] = z
+            joint = probabilities(x, None, m["second"], m["third"], win=p[None, :], active=Mk[0])
+            markets = joint_markets(joint[0], Mk[0])
+        bets = picks(p, markets)
+        if len(boats) < 3:
+            bets["trifecta"] = []
+            for key in ("exacta", "quinella"):
+                bets[key] = [b for b in bets[key] if b["p"] > 0]
+        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets,
+                    places_model=self.places_id if markets is not None else None)

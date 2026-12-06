@@ -80,6 +80,7 @@ function renderHome() {
     const top = r.picks.trifecta[0];
     const pk = r.hold
       ? '<span class="tag hold">予想保留</span> <span class="sub">選手交代</span>'
+      : !top ? "3連単なし"
       : `${r.live ? '<span class="tag live">直前</span> ' : ""}最有力 ${combo(top.combo)} <span class="sub">${pct(top.p)}</span>`;
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
@@ -164,7 +165,10 @@ function renderRace(jcd, rno) {
     ${list("exacta", r.picks.exacta)}${list("quinella", r.picks.quinella)}</div>
     <div class="picks" style="margin-top:8px">${list("trifecta", r.picks.trifecta)}
     <div class="card sub">3連単の帯: 本命=8%以上、中穴=3〜8%、大穴=3%未満（120通りの平均は約0.8%）。<br>
-    複勝の確率は2着以内に入る確率。2連単以下はHarville方式で1着確率から計算。</div></div>`;
+    複勝の確率は2着以内に入る確率。<br>
+    ${(r.live ? r.pred_live : r.pred_pre)?.places_model
+      ? "着順別モデル使用。2着・3着は朝用モデルで計算し、先着艇によって確率が変わります。"
+      : "Harville方式で1着確率から計算。"}</div></div>`;
   if (r.live) h += morningCard(r);
   $app.innerHTML = h;
 }
@@ -176,7 +180,7 @@ function morningCard(r) {
   const hp = r.result && r.result.hits_pre;
   const mark = (bt) => (hp ? (hp[bt] ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "");
   const row = (x) => `<div class="pick"><span>${x.band ? `<span class="band ${x.band}">${x.band}</span>` : ""}<span class="c">${combo(x.combo)}</span></span><span>${pct(x.p)}</span></div>`;
-  return `<h2>朝の予想（番組表だけ${pre.at ? "・" + fmtTime(pre.at) + " 作成" : ""}）</h2><div class="picks">
+  return `<h2>朝の予想（${pre.places_model ? "着順別モデル" : "Harville方式"}${pre.at ? "・" + fmtTime(pre.at) + " 作成" : ""}）</h2><div class="picks">
     <div class="card"><h3>単勝${mark("win")}</h3>${pre.picks.win.map(row).join("")}</div>
     <div class="card"><h3>2連単${mark("exacta")}</h3>${pre.picks.exacta.map(row).join("")}</div></div>
     <div class="picks" style="margin-top:8px"><div class="card"><h3>3連単${mark("trifecta")}</h3>${pre.picks.trifecta.map(row).join("")}</div></div>`;

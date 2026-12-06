@@ -60,9 +60,9 @@ def harville(p: np.ndarray):
     return ex, qu, tri, top2
 
 
-def picks(p):
+def picks(p, markets=None):
     """確率の高い順の買い目。単勝1点・複勝1点・2連単3点・2連複3点・3連単6点。"""
-    ex, qu, tri, top2 = harville(p)
+    ex, qu, tri, top2 = harville(p) if markets is None else markets
     srt = lambda d, n: sorted(d.items(), key=lambda kv: -kv[1])[:n]
     fmt = lambda t: "-".join(str(i + 1) for i in t)
     order = np.argsort(-np.asarray(p))
