@@ -3,6 +3,9 @@
 name: daily
 
 on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/daily.yml"]
   schedule:
     # 日本時間 6:00〜23:59 に30分ごと（cron はUTC。JST = UTC+9）
     - cron: "5,35 21-23 * * *"
