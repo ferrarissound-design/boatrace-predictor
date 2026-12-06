@@ -325,6 +325,16 @@ async function load() {
   renderToday();
 }
 
+// 更新ボタン：公開済みのJSONをその場で読み直す（成績ページなら成績も）
+async function reloadNow(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "更新中…"; }
+  try {
+    await Promise.all([load(), page()[0] === "stats" ? renderStats() : null]);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "更新"; }
+  }
+}
+
 function route() {
   ++view;
   if (page()[0] === "stats") renderStats();
@@ -341,6 +351,8 @@ function tick() {
   setTimeout(tick, 60000 - Date.now() % 60000);
 }
 window.addEventListener("hashchange", route);
+const $reload = document.getElementById("reload");  // 古い index.html が残っていても動くように
+if ($reload) $reload.addEventListener("click", () => reloadNow($reload));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     renderToday();
