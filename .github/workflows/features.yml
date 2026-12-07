@@ -1,0 +1,66 @@
+name: Compare features
+# 特徴量の追加候補を検証する（boatrace/compare_features.py）。検証だけで、公開モデル・予想は変更しない。
+# 公式サイトには取りに行かない。Train places が保存した3年分の生データ（Actions のキャッシュ）を使う。
+# 結果は docs/features_report.json として、起動したブランチにコミットする。
+on:
+  push:
+    branches: ["claude/**"]
+    paths: ["boatrace/compare_features.py", ".github/workflows/features.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: compare-features-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      OPENBLAS_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-a-restore
+          restore-keys: places-v1-a-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-b-restore
+          restore-keys: places-v1-b-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-c-restore
+          restore-keys: places-v1-c-
+          fail-on-cache-miss: true
+      - run: python -m pytest -q tests/test_compare_features.py
+      - name: 取り込みと比較（取得はしない）
+        run: |
+          echo "LZH: $(find cache/raw -name '*.lzh' | wc -l) files"
+          python -m boatrace.dataset 2023-12-01 2026-12-04
+          test "$(wc -l < work/missing_days.csv)" -le 1
+          python -m boatrace.compare_features --valid-from 2025-12-05 | tee work/features_log.txt
+          cp work/features_report.json docs/features_report.json
+          { echo '~~~'; cat work/features_log.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: 結果をこのブランチにコミット
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/features_report.json
+          git diff --cached --quiet && exit 0
+          git commit -m "特徴量の比較結果（検証のみ）"
+          for i in 1 2 3; do
+            git pull --rebase origin "$GITHUB_REF_NAME" && git push origin "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep 5
+          done
+          exit 1
