@@ -60,3 +60,4 @@
   - Predictor はモデルの features に form/setsu がある時だけ使う（旧モデルも動く）。新モデルなのに racer_form.json が無ければ失敗させる
   - 再学習は .github/workflows/retrain.yml。BOATRACE_OFFLINE=1 で公式サイトには取りに行かず、places-v1-a/b/c と fetch-cache のキャッシュだけで前日まで取り込む。racer_st/racer_form の as_of が戻る時は失敗
   - モデル更新の当日（today.json に今節成績が無い）は、取得済みの番組表から補完する（daily.backfill_setsu）
+  - 初回の再学習（2026-12-08）はキャッシュに 12/5 の K・B と 12/6 の B が無く、学習データは 12/4 まで。racer_st は日次の 12/7 を残し、racer_form は取得済みの K で 12/7 まで進めた。結果は docs/VALIDATION.md 末尾
