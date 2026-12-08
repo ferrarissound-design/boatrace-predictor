@@ -141,7 +141,8 @@ def test_raw_features_old_and_new():
 
 
 def form_model(data: Path, w_form=1.0, w_setsu=1.0):
-    """今の model.json に調子の特徴量の重みを足した新形式のモデル"""
+    """調子の特徴量の重みを決めた新形式のモデル"""
+    old_model(data)
     m = json.loads((data / "model.json").read_text())
     m["form_mean"] = 5.0
     for mdl in m["models"].values():
@@ -153,7 +154,20 @@ def form_model(data: Path, w_form=1.0, w_setsu=1.0):
     (data / "model.json").write_text(json.dumps(m))
 
 
+def old_model(data: Path):
+    """調子の特徴量を使わない旧形式のモデル（places なし）"""
+    m = json.loads((data / "model.json").read_text())
+    m.pop("form_mean", None)
+    for mdl in m["models"].values():
+        mdl["features"] = [f for f in mdl["features"] if f not in FORM]
+        for f in FORM:
+            mdl["weights"].pop(f, None)
+    (data / "model.json").write_text(json.dumps(m))
+    (data / "places_model.json").unlink(missing_ok=True)
+
+
 def test_predictor_old_model_ignores_form(env):
+    old_model(env.data)
     pred = predict.Predictor()
     assert not pred.uses_form
     boats = [boat(w) for w in range(1, 7)]

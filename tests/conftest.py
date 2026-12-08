@@ -167,6 +167,8 @@ def no_network(monkeypatch):
     def blocked(url):
         raise AssertionError(f"テスト中に通信しようとした: {url}")
     monkeypatch.setattr(http, "_curl", blocked)
+    # 再学習ワークフローは BOATRACE_OFFLINE=1 で動く。テストは各自で指定する
+    monkeypatch.delenv("BOATRACE_OFFLINE", raising=False)
 
 
 @pytest.fixture
