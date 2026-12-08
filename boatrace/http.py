@@ -14,6 +14,7 @@ from pathlib import Path
 from .config import REQUEST_INTERVAL, USER_AGENT
 
 _last = 0.0
+WAIT_403 = 10  # 秒。一時的な 403（前段の Akamai が返すことがある）の後に待つ時間
 
 
 class NotFound(Exception):
@@ -37,7 +38,9 @@ def get(url: str, cache_path: Path | None = None, retries: int = 3) -> bytes:
     if cache_path is not None and cache_path.exists():
         return cache_path.read_bytes()
     err = None
-    for attempt in range(retries):
+    retried_403 = False
+    attempt = 0
+    while attempt < retries:
         wait = REQUEST_INTERVAL - (time.monotonic() - _last)
         if wait > 0:
             time.sleep(wait)
@@ -46,13 +49,21 @@ def get(url: str, cache_path: Path | None = None, retries: int = 3) -> bytes:
             code, body = _curl(url)
         except ConnectionError as e:
             err = e
-            time.sleep(5 * (attempt + 1))
+            attempt += 1
+            time.sleep(5 * attempt)
             continue
         if code == 404:
             raise NotFound(url)
+        if code == 403 and not retried_403:
+            # 一時的な拒否のことがあるので、待って1回だけ取り直す（2回目の 403 は失敗）
+            retried_403 = True
+            err = RuntimeError(f"HTTP 403 {url}")
+            time.sleep(WAIT_403)
+            continue
         if code >= 500 or code == 429:
             err = RuntimeError(f"HTTP {code} {url}")
-            time.sleep(10 * (attempt + 1))
+            attempt += 1
+            time.sleep(10 * attempt)
             continue
         if code != 200:
             raise RuntimeError(f"HTTP {code} {url}")

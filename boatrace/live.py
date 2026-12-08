@@ -176,3 +176,159 @@ def pay(date: str) -> dict:
     hd = date.replace("-", "")
     s = http.get(f"{OFFICIAL}/pay?hd={hd}").decode("utf-8", errors="replace")
     return parse_pay(s)
+
+
+# ------------------------------------------------------------- オッズ
+# 2026-12-08 蒲郡12R（締切前）・江戸川1R（締切後）の実物で確認した形:
+# - 3ページとも、締切前は <p class="tab4_refreshText">オッズ更新時間 HH:MM</p> がある。
+#   締切後は代わりに <p class="tab4_time">締切時オッズ</p> になり、更新時刻は無い
+# - 値は <td class="oddsPoint ">9.9</td>。複勝は「下限-上限」（例 2.1-105.5）
+# - 3連単（odds3t）: 列=1着（枠1〜6）。各列で 2着のセル（rowspan="4"）、3着のセル、
+#   oddsPoint の順に並ぶ。1行に6列ぶん
+# - 2連単・2連複（odds2tf）: 「2連単オッズ」「2連複オッズ」の見出しの下に表が1つずつ。
+#   列=1着（2連複は小さい方の枠）、各セルの直前に相手の枠番。2連複の空きは is-disabled
+# - 単勝・複勝（oddstf）: 「単勝オッズ」「複勝オッズ」の表。各行に 枠・選手名・oddsPoint
+# 欠場などで数字でないセル（「欠場」「-」や空欄）は除く
+ODDS_PAGES = ("odds3t", "odds2tf", "oddstf")
+
+
+class OddsClosed(Exception):
+    """締切後のページ（締切時オッズ）。締切をまたいだオッズは使わない"""
+
+
+def parse_odds_refresh(s: str) -> str | None:
+    """オッズ更新時間（HH:MM）。締切後のページや形が違う時は None"""
+    m = re.search(r'class="tab4_refreshText">\s*オッズ更新時間\s*(\d{1,2}:\d\d)', s)
+    return m.group(1) if m else None
+
+
+def _odds_value(txt: str, lower: bool = False):
+    t = _clean(txt).replace(",", "")
+    if lower:
+        t = t.split("-")[0]
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def _section(s: str, title: str) -> str:
+    """見出し title（例「2連単オッズ」）から次の見出しまで"""
+    k = s.find(f'title7_mainLabel">{title}<')
+    if k < 0:
+        raise ParseError(f"オッズの表が見つからない: {title}")
+    nxt = s.find("title7_mainLabel", k + 20)
+    return s[k:nxt if nxt > 0 else len(s)]
+
+
+_TD = re.compile(r'<td class="([^"]*)"[^>]*>(.*?)</td>', re.S)
+
+
+def _rows(seg: str):
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", seg, re.S):
+        yield _TD.findall(tr)
+
+
+def _label(cls: str, txt: str):
+    """枠番のセル（is-boatColorN で中身が1〜6）なら枠番"""
+    t = _clean(txt)
+    return int(t) if "is-boatColor" in cls and t in ("1", "2", "3", "4", "5", "6") else None
+
+
+def _pair_table(seg: str, ordered: bool) -> dict:
+    out = {}
+    for tds in _rows(seg):
+        col, partner = 0, None
+        for cls, txt in tds:
+            if "oddsPoint" in cls:
+                first = col + 1
+                col += 1
+                if partner is None or partner == first:
+                    raise ParseError("2連の表の並びが想定と違う")
+                v = _odds_value(txt)
+                if v is not None:
+                    a, b = (first, partner) if ordered else sorted((first, partner))
+                    out[f"{a}-{b}"] = v
+                partner = None
+            elif "is-disabled" in cls:
+                col += 1  # 2連複の空き
+            else:
+                lb = _label(cls, txt)
+                if lb is not None:
+                    partner = lb
+    return out
+
+
+def parse_odds3t(s: str) -> dict:
+    """{"1-2-3": 9.9, ...}（最大120通り）"""
+    seg = _section(s, "3連単オッズ")
+    out = {}
+    second = [None] * 6
+    for tds in _rows(seg):
+        col, buf = 0, []
+        for cls, txt in tds:
+            if "oddsPoint" in cls:
+                if col >= 6 or not buf:
+                    raise ParseError("3連単の表の並びが想定と違う")
+                if len(buf) >= 2:
+                    second[col] = buf[-2]
+                a, b, c = col + 1, second[col], buf[-1]
+                if b is None or len({a, b, c}) != 3:
+                    raise ParseError("3連単の表の並びが想定と違う")
+                v = _odds_value(txt)
+                if v is not None:
+                    out[f"{a}-{b}-{c}"] = v
+                col += 1
+                buf = []
+            else:
+                lb = _label(cls, txt)
+                if lb is not None:
+                    buf.append(lb)
+    return out
+
+
+def parse_odds2tf(s: str) -> dict:
+    return dict(exacta=_pair_table(_section(s, "2連単オッズ"), True),
+                quinella=_pair_table(_section(s, "2連複オッズ"), False))
+
+
+def parse_oddstf(s: str) -> dict:
+    res = {}
+    for key, title in (("win", "単勝オッズ"), ("place", "複勝オッズ")):
+        out = {}
+        for tds in _rows(_section(s, title)):
+            w = next((x for x in (_label(c, t) for c, t in tds) if x is not None), None)
+            v = next((t for c, t in tds if "oddsPoint" in c), None)
+            if w is None or v is None:
+                continue
+            o = _odds_value(v, lower=key == "place")  # 複勝は下限オッズ
+            if o is not None:
+                out[str(w)] = o
+        res[key] = out
+    return res
+
+
+def odds(date: str, jcd: int, rno: int) -> dict:
+    """直前オッズ（3ページ）。締切後のページ（締切時オッズ）なら OddsClosed。
+    戻り値: {win, place, exacta, quinella, trifecta: {組番: オッズ}, updated: "HH:MM"}"""
+    hd = date.replace("-", "")
+    res, updated = {}, []
+    for page in ODDS_PAGES:
+        s = http.get(f"{OFFICIAL}/{page}?rno={rno}&jcd={jcd:02d}&hd={hd}").decode("utf-8", errors="replace")
+        t = parse_odds_refresh(s)
+        if t is None:
+            if "締切時オッズ" in s:
+                raise OddsClosed(f"{page} は締切後のオッズ")
+            raise ParseError(f"オッズの更新時刻を読めない {page}")
+        updated.append(t)
+        if page == "odds3t":
+            res["trifecta"] = parse_odds3t(s)
+        elif page == "odds2tf":
+            res.update(parse_odds2tf(s))
+        else:
+            res.update(parse_oddstf(s))
+    if not res["trifecta"] and not res["win"]:
+        raise ParseError("オッズが1つも無い（発売前か、形が違う）")
+    res["updated"] = min(updated)  # 3ページで一番古い更新時刻
+    return res

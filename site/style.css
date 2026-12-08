@@ -80,3 +80,12 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .updated.warn{color:#b35c00;font-weight:600}
 .tag.hold{background:#fde2e1;color:#a4231c}
 #retry { margin-top: 12px; min-height: 44px; padding: 8px 16px; font: inherit; cursor: pointer; }
+/* 買い目の方針（的中重視／期待値重視）の切り替え */
+.mode { display: flex; margin: 10px 4px 4px; border: 1px solid var(--accent); border-radius: 8px; overflow: hidden; }
+.mode button { flex: 1; min-height: 40px; font: inherit; font-size: 14px; border: 0; background: var(--card);
+  color: var(--accent); cursor: pointer; }
+.mode button.on { background: var(--accent); color: #fff; font-weight: 700; }
+.tag.steady { background: #d3f9d8; color: #1b6e2a; font-weight: 700; }
+.tag.ev { background: #e7f5ff; color: #1864ab; font-weight: 700; }
+.tag.skip { background: #f1f3f5; color: var(--sub); }
+.pick .vp { text-align: right; white-space: nowrap; }
