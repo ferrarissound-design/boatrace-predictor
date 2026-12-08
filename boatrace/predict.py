@@ -19,7 +19,10 @@ REASON_GROUP = {
     "avg_st": "平均ST", "st_missing": "平均ST",
     "ex_diff": "展示タイム", "ex_best": "展示タイム",
     "wind_c1": "風・波とコース", "wind_out": "風・波とコース", "wave_c1": "風・波とコース",
+    "form": "直近の調子", "form_missing": "直近の調子",
+    "setsu_pts": "今節の調子", "setsu_n": "今節の調子", "setsu_missing": "今節の調子",
 }
+FORM_COLS = ("form", "form_missing", "setsu_pts", "setsu_n", "setsu_missing")
 
 
 class Predictor:
@@ -36,6 +39,13 @@ class Predictor:
             self.places_id = hashlib.sha256(raw).hexdigest()[:16]
         st = json.loads((DATA / "racer_st.json").read_text())
         self.st = {int(k): v for k, v in st["ema"].items()}
+        # 直近の調子。モデルが使う時だけ必要（旧モデルは使わない）
+        fp = DATA / "racer_form.json"
+        self.form = {int(k): v for k, v in json.loads(fp.read_text())["ema"].items()} if fp.exists() else {}
+        self.uses_form = any(f in FORM_COLS for k in self.m["models"].values() for f in k["features"]) or \
+            (self.places is not None and any(f in FORM_COLS for f in self.places["features"]))
+        if self.uses_form and not fp.exists():
+            raise FileNotFoundError("モデルが直近の調子を使うのに racer_form.json が無い")
 
     def race(self, boats: list[dict], jcd: int, kind: str, weather: dict | None = None) -> dict:
         """boats: 番組表の各艇（waku, toban, nat_win, loc_win, loc_2r, cls, motor_2r, boat_2r,
@@ -47,14 +57,18 @@ class Predictor:
         df["jcd"] = jcd
         df["race_key"] = "r"
         df["avg_st"] = [self.st.get(int(t), np.nan) for t in df["toban"]]
+        df["form"] = [self.form.get(int(t), np.nan) for t in df["toban"]]
+        for c in ("setsu_pts", "setsu_n"):  # 番組表（交代時は出走表）の今節成績。無ければ不明扱い
+            df[c] = pd.to_numeric(df[c], errors="coerce") if c in df else np.nan
         for c in ("course", "exhibition"):
             if c not in df:
                 df[c] = np.nan
         df["wind"] = (weather or {}).get("wind")
         df["wave"] = (weather or {}).get("wave")  # cm（成績ファイルと同じ単位）
         df[["wind", "wave"]] = df[["wind", "wave"]].astype(float)
-        X = raw_features(df, kind, mdl["venue_course"], self.m["st_mean"])
         feats = mdl["features"]
+        X = raw_features(df, kind, mdl["venue_course"], self.m["st_mean"], features=feats,
+                         form_mean=self.m.get("form_mean"))
         W = mdl["weights"]
         Z = np.column_stack([(X[f].values - W[f]["mean"]) / W[f]["sd"] for f in feats])
         w = np.array([W[f]["w"] for f in feats])
@@ -79,7 +93,8 @@ class Predictor:
         if self.places is not None and len(boats) >= 3:
             m = self.places
             # 先着枠の補正は枠番基準。直前の展示・気象は1着分布に反映済み。
-            raw = raw_features(df.fillna(m["fill"]), "pre", m["venue_course"], m["st_mean"])
+            raw = raw_features(df.fillna(m["fill"]), "pre", m["venue_course"], m["st_mean"],
+                               features=m["features"], form_mean=m.get("form_mean"))
             z = (raw[m["features"]].to_numpy() - m["mean"]) / m["sd"]
             x = np.zeros((1, 6, z.shape[1]))
             x[0, slots] = z

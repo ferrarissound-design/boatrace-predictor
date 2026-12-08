@@ -1,0 +1,101 @@
+name: Retrain models
+# 1着モデル（pre・live）と着順別モデル（places）を、直近の調子・今節の調子を入れて学習し直す。
+# 公式サイトには取りに行かない（BOATRACE_OFFLINE=1）。生データは Actions のキャッシュから:
+#   places-v1-a/b/c- : Train places が保存した 2023-12-01〜2026-12-04
+#   fetch-cache-      : 毎日の処理が残している直近数日（その後〜前日まで）
+# claude/** ブランチで動かすと結果をそのブランチに、main で手動実行すると main にコミットする。
+# （ブランチでは、このファイルを変えた push で動く）
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/retrain.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: retrain-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      BOATRACE_OFFLINE: "1"
+      OPENBLAS_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - uses: actions/setup-node@v4
+        with: {node-version: "20"}
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      # 直近数日（毎日の処理のキャッシュ）。先に戻し、3年分のキャッシュを上に重ねる
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: fetch-cache-restore
+          restore-keys: fetch-cache-
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-a-restore
+          restore-keys: places-v1-a-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-b-restore
+          restore-keys: places-v1-b-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-c-restore
+          restore-keys: places-v1-c-
+          fail-on-cache-miss: true
+      - name: 取り込み（取得はしない）
+        run: |
+          echo "LZH: $(find cache/raw -name '*.lzh' | wc -l) files"
+          echo "直近のLZH（毎日の処理のキャッシュ分を含む）:"; ls cache/raw/K/202612 cache/raw/B/202612 2>/dev/null | tr '\n' ' '; echo
+          END=$(python scripts/retrain_check.py last-day 2026-12-05)
+          echo "取り込みの最終日: $END" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -m boatrace.dataset 2023-12-01 "$END"
+          test "$(wc -l < work/missing_days.csv)" -le 1
+          python scripts/retrain_check.py setsu | tee -a "$GITHUB_STEP_SUMMARY"
+          cp site/data/racer_st.json work/racer_st_before.json
+      - name: 1着モデル（検証のあと全期間で学習）
+        run: |
+          python -m boatrace.train --valid-from 2025-12-05 --save-model | tee work/train_log.txt
+          python scripts/retrain_check.py catch-up work/racer_st_before.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python scripts/retrain_check.py as-of work/racer_st_before.json
+          cp work/validation.json docs/validation.json
+      - name: 着順別モデル（比較のあと全期間で学習）
+        run: |
+          python -m boatrace.compare_places --valid-from 2025-12-05 | tee work/places_log.txt
+          python -m boatrace.train_places
+          cp work/places_report.json docs/places_report.json
+      - name: 今日のレースで予想できるか・テスト
+        run: |
+          python -c "from boatrace.predict import Predictor; from boatrace.daily import backfill_setsu; import json; T=json.load(open('site/data/today.json')); backfill_setsu(T); p=Predictor(); assert p.uses_form and p.places_id; n=[p.race(r['boats'], v['jcd'], k) for v in T['venues'] for r in v['races'] for k in ('pre','live')]; print('予想できたレース', len(n)//2)"
+          python -m pytest -q tests
+          node --test tests/app.test.cjs
+          { echo '~~~'; cat work/train_log.txt work/places_log.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: モデルと検証結果をコミット
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/data/model.json site/data/places_model.json site/data/racer_st.json \
+                  site/data/racer_form.json docs/validation.json docs/places_report.json
+          git diff --cached --quiet && exit 0
+          git commit -m "直近の調子・今節の調子を入れて1着モデルと着順別モデルを再学習"
+          for i in 1 2 3; do
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            if git push origin "HEAD:$GITHUB_REF_NAME"; then exit 0; fi
+            sleep 5
+          done
+          exit 1

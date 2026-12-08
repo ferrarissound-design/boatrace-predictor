@@ -4,9 +4,12 @@
   - 場×コース1着率は学習期間だけから作る
   - 平均STは「その日より前」の成績だけから作る（features.racer_st_ema）
   - 勝率・2連率は番組表に載っている（そのレースより前の時点の）値
+  - 直近の調子（form）は「その日より前」の着順点の指数平均（features.form_ema）
+  - 今節の調子（setsu）は番組表の「今節成績」欄（前日まで）。当日予想と同じ計算
 出力:
   site/data/model.json     重み（人間が読める形）・標準化の値・場×コース1着率
   site/data/racer_st.json  選手ごとの平均ST（毎日の自動処理で更新していく）
+  site/data/racer_form.json 選手ごとの直近の着順点の指数平均（同上）
   docs/VALIDATION.md       検証結果
 """
 import argparse
@@ -18,26 +21,37 @@ import numpy as np
 import pandas as pd
 
 from .config import DATA, ROOT, VENUES, WORK
-from .features import FEATURES, LABELS, raw_features, racer_st_ema, venue_course_table
+from .features import (FEATURES, LABELS, form_ema, raw_features, racer_st_ema, setsu_form,
+                       venue_course_table)
 from .model import fit, picks, settle, to_tensor, win_probs
 
 REFUND_CODES = ("F", "L", "K")
 
 
 def load():
+    """戻り値: (レース表, 出走表, {"st": 平均ST, "form": 直近の調子})。後ろ2つは最終日までを反映した選手ごとの値"""
     R = pd.read_parquet(WORK / "races.parquet")
     E = pd.read_parquet(WORK / "entries.parquet")
     E["avg_st"], ema = racer_st_ema(E)
+    E["form"], fema = form_ema(E)
+    if "setsu_pts" not in E:
+        # 今節成績の列が無い古い取り込み: 同じ場・同じ節タイトルの前日までの成績から作る（同じ定義）
+        if "title" in R:
+            t = E[["date", "jcd", "rno"]].merge(R[["date", "jcd", "rno", "title"]], how="left",
+                                                on=["date", "jcd", "rno"])["title"]
+            E["setsu_pts"], E["setsu_n"] = setsu_form(E.assign(title=t.fillna("").to_numpy()))
+        else:
+            E["setsu_pts"], E["setsu_n"] = np.nan, 0.0
     E = E.merge(R[["date", "jcd", "rno", "wind", "wave"]], on=["date", "jcd", "rno"], how="left")
     E["race_key"] = E["date"] + "_" + E["jcd"].astype(str) + "_" + E["rno"].astype(str)
     R["race_key"] = R["date"] + "_" + R["jcd"].astype(str) + "_" + R["rno"].astype(str)
-    return R, E, ema
+    return R, E, dict(st=ema, form=fema)
 
 
-def design(E: pd.DataFrame, kind: str, vc: dict, st_mean: float):
+def design(E: pd.DataFrame, kind: str, vc: dict, st_mean: float, form_mean: float | None = None):
     """欠場(K)を除いた艇でテンソルを作る。1着がいないレースは除く。"""
     E = E[~E["finish_code"].str.startswith("K")]
-    X = raw_features(E, kind, vc, st_mean)
+    X = raw_features(E, kind, vc, st_mean, form_mean=form_mean)
     keys = E["race_key"].values
     uniq, race_idx = np.unique(keys, return_inverse=True)
     slot = E["waku"].values - 1
@@ -53,8 +67,8 @@ def standardize(X: pd.DataFrame, mu=None, sd=None):
     return ((X - mu) / sd).values, mu, sd
 
 
-def evaluate(R, E, kind, w, mu, sd, vc, st_mean):
-    X, uniq, ridx, slot, y = design(E, kind, vc, st_mean)
+def evaluate(R, E, kind, w, mu, sd, vc, st_mean, form_mean=None):
+    X, uniq, ridx, slot, y = design(E, kind, vc, st_mean, form_mean)
     Z, _, _ = standardize(X, mu, sd)
     T, M = to_tensor(Z, ridx, slot, len(uniq))
     P = win_probs(T, M, w)
@@ -132,13 +146,13 @@ def with_exhibition_info(E: pd.DataFrame, R: pd.DataFrame, sample: dict):
     return E, R
 
 
-def fit_kind(tr, kind, st_mean, l2, live_course="actual"):
+def fit_kind(tr, kind, st_mean, l2, live_course="actual", form_mean=None):
     """戻り値: (重み, 平均, 標準偏差, 場×コース表, 学習レース数)"""
     if kind == "live" and live_course == "waku":
         tr = with_waku_course(tr)
     course_col = "course" if kind == "live" else "waku"
     vc = venue_course_table(tr, course_col)
-    X, uniq, ridx, slot, y = design(tr, kind, vc, st_mean)
+    X, uniq, ridx, slot, y = design(tr, kind, vc, st_mean, form_mean)
     Z, mu, sd = standardize(X)
     T, M = to_tensor(Z, ridx, slot, len(uniq))
     ok = y >= 0
@@ -174,29 +188,30 @@ def main():
                          "（指定しなければ検証だけで、学習済みモデルは触らない）")
     ap.add_argument("--report", default=str(WORK / "validation.json"))
     a = ap.parse_args()
-    R, E, ema = load()
+    R, E, emas = load()
     tr = E[E["date"] < a.valid_from]
     va = E[E["date"] >= a.valid_from]
     Rva = R[R["date"] >= a.valid_from]
     st_mean = float(tr["avg_st"].mean())
+    fm = float(tr["form"].mean())
     out_model = dict(created=dt.datetime.now().isoformat(timespec="seconds"),
                      train=[tr["date"].min(), tr["date"].max()],
-                     valid=[va["date"].min(), va["date"].max()], st_mean=st_mean,
+                     valid=[va["date"].min(), va["date"].max()], st_mean=st_mean, form_mean=fm,
                      live_course=a.live_course, models={})
     report = {}
     fitted = {}
     for kind in ("pre", "live"):
-        w, mu, sd, vc, n = fit_kind(tr, kind, st_mean, a.l2, a.live_course)
+        w, mu, sd, vc, n = fit_kind(tr, kind, st_mean, a.l2, a.live_course, fm)
         fitted[kind] = (w, mu, sd, vc)
         # live の基本の検証は「予想時点で分かる情報だけ」: 進入は枠番で代用する
         va_k = with_waku_course(va) if kind == "live" else va
-        report[kind] = evaluate(Rva, va_k, kind, w, mu, sd, vc, st_mean)
+        report[kind] = evaluate(Rva, va_k, kind, w, mu, sd, vc, st_mean, fm)
         report[kind]["train_races"] = n
         report[kind]["note"] = ("進入=枠番で代用（予想時点で分かる情報だけ）" if kind == "live" else "番組表だけ")
         print(kind, json.dumps(brief(report[kind]), ensure_ascii=False))
     # 参考: 本番の進入コース（成績ファイル）を使った検証。予想時点では分からないので実力より高く出る
     w, mu, sd, vc = fitted["live"]
-    report["live_actual_course_reference"] = evaluate(Rva, va, "live", w, mu, sd, vc, st_mean)
+    report["live_actual_course_reference"] = evaluate(Rva, va, "live", w, mu, sd, vc, st_mean, fm)
     report["live_actual_course_reference"]["note"] = "参考値。本番の進入コースを使っており、実運用の精度ではない"
     print("live(参考: 本番進入)", json.dumps(brief(report["live_actual_course_reference"]), ensure_ascii=False))
     # 標本: 直前情報ページ（展示時点）の進入・展示タイム・気象で予想した場合（実運用と同じ条件）
@@ -209,10 +224,10 @@ def main():
         Rva_s = Rva[Rva["race_key"].isin(keys)]
         res = {}
         wp, mup, sdp, vcp = fitted["pre"]
-        res["pre"] = evaluate(Rva_s, va_s, "pre", wp, mup, sdp, vcp, st_mean)
-        res["live_exhibition"] = evaluate(Rs, Es, "live", w, mu, sd, vc, st_mean)
-        res["live_actual_course_reference"] = evaluate(Rva_s, va_s, "live", w, mu, sd, vc, st_mean)
-        res["live_waku_course"] = evaluate(Rva_s, with_waku_course(va_s), "live", w, mu, sd, vc, st_mean)
+        res["pre"] = evaluate(Rva_s, va_s, "pre", wp, mup, sdp, vcp, st_mean, fm)
+        res["live_exhibition"] = evaluate(Rs, Es, "live", w, mu, sd, vc, st_mean, fm)
+        res["live_actual_course_reference"] = evaluate(Rva_s, va_s, "live", w, mu, sd, vc, st_mean, fm)
+        res["live_waku_course"] = evaluate(Rva_s, with_waku_course(va_s), "live", w, mu, sd, vc, st_mean, fm)
         # 展示時点の進入と本番の進入がどれだけ違うか
         m = Es[["race_key", "waku", "course"]].merge(
             va_s[["race_key", "waku", "course"]], on=["race_key", "waku"], suffixes=("_ex", "_actual"))
@@ -235,11 +250,12 @@ def main():
         return
     # 本番用: 全期間で学習し直す（検証で決めた設定のまま）
     st_mean_all = float(E["avg_st"].mean())
+    fm_all = float(E["form"].mean())
     for kind in ("pre", "live"):
         E_k = with_waku_course(E) if (kind == "live" and a.live_course == "waku") else E
         course_col = "course" if kind == "live" else "waku"
         vc = venue_course_table(E_k, course_col)
-        X, uniq, ridx, slot, y = design(E_k, kind, vc, st_mean_all)
+        X, uniq, ridx, slot, y = design(E_k, kind, vc, st_mean_all, fm_all)
         Z, mu, sd = standardize(X)
         T, M = to_tensor(Z, ridx, slot, len(uniq))
         ok = y >= 0
@@ -252,12 +268,15 @@ def main():
             venue_course=vc,
         )
     out_model["st_mean"] = st_mean_all
+    out_model["form_mean"] = fm_all
     out_model["final_fit"] = [E["date"].min(), E["date"].max()]
+    out_model["version"] = out_model["created"]
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "model.json").write_text(json.dumps(out_model, ensure_ascii=False, indent=1))
-    (DATA / "racer_st.json").write_text(json.dumps(
-        dict(as_of=E["date"].max(), ema={str(k): round(v, 4) for k, v in ema.items()}),
-        ensure_ascii=False))
+    for name, key in (("racer_st.json", "st"), ("racer_form.json", "form")):
+        (DATA / name).write_text(json.dumps(
+            dict(as_of=E["date"].max(), ema={str(k): round(v, 4) for k, v in emas[key].items()}),
+            ensure_ascii=False))
 
 
 if __name__ == "__main__":

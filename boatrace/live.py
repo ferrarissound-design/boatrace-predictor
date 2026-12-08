@@ -11,9 +11,11 @@
 """
 import html as htmllib
 import re
+import unicodedata
 
 from . import http
 from .config import CACHE, OFFICIAL
+from .features import setsu_stats
 
 
 def _clean(s: str) -> str:
@@ -103,9 +105,28 @@ def _num(x: str):
         return None
 
 
-def parse_racelist(s: str) -> dict:
+def parse_setsu(body: str, date: str | None = None) -> dict:
+    """出走表の1艇分から今節成績。<tr class="is-fBold"> の raceresult リンクの文字（全角の１〜６、
+    Ｆ・Ｌ・転 など）が今節の着順で、リンクの hd= がそのレースの日付。
+    当日に終わったレースも載るので、date（予想する日）より前の日だけを数える（番組表と同じ「前日まで」）"""
+    m = re.search(r'<tr class="is-fBold">(.*?)</tr>', body, re.S)
+    codes = []
+    for href, txt in re.findall(r'<a href="([^"]*raceresult[^"]*)">([^<]*)</a>', m.group(1) if m else ""):
+        hd = re.search(r"hd=(\d{8})", href)
+        t = unicodedata.normalize("NFKC", _clean(txt))
+        if not t or not hd:
+            continue
+        if date and hd.group(1) >= date.replace("-", ""):
+            continue
+        codes.append(t)
+    pts, n = setsu_stats(codes)
+    return dict(setsu_codes="".join(codes), setsu_pts=pts, setsu_n=n)
+
+
+def parse_racelist(s: str, date: str | None = None) -> dict:
     """出走表ページ（{OFFICIAL}/racelist）→ {枠: 番組表と同じ項目}。
-    選手交代の後でも、その時点の選手・級別・勝率・モーター・ボートが載る。欠場は is-miss。"""
+    選手交代の後でも、その時点の選手・級別・勝率・モーター・ボートが載る。欠場は is-miss。
+    今節成績は date より前の日の分だけ（parse_setsu）"""
     boats = {}
     for cls, body in re.findall(r'<tbody class="([^"]*is-fs12[^"]*)">(.*?)</tbody>', s, re.S):
         w = re.search(r'is-boatColor\d is-fs14" rowspan="4">\s*([1-6１-６])\s*</td>', body)
@@ -127,6 +148,7 @@ def parse_racelist(s: str) -> dict:
             motor_no=int(_num(mot[0]) or 0) or None, motor_2r=_num(mot[1]),
             boat_no=int(_num(bt[0]) or 0) or None, boat_2r=_num(bt[1]),
             scratched="is-miss" in cls.split(),
+            **parse_setsu(body, date),
         )
     if not boats:
         raise ParseError("出走表に艇が見つからない")
@@ -137,7 +159,7 @@ def racelist(date: str, jcd: int, rno: int) -> dict:
     """選手交代を見つけた時だけ取りに行く。"""
     hd = date.replace("-", "")
     s = http.get(f"{OFFICIAL}/racelist?rno={rno}&jcd={jcd:02d}&hd={hd}").decode("utf-8", errors="replace")
-    return parse_racelist(s)
+    return parse_racelist(s, date)
 
 
 GRADE_CLASS = {"is-SGa": "SG", "is-SGb": "SG", "is-G1a": "G1", "is-G1b": "G1",

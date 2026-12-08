@@ -8,6 +8,8 @@
 import re
 import unicodedata
 
+from .features import setsu_stats
+
 
 def nfkc(s: str) -> str:
     return unicodedata.normalize("NFKC", s).strip()
@@ -131,8 +133,18 @@ def parse_b(text: str, date: str):
                 loc_win=_f(_bs(b, 35, 40)), loc_2r=_f(_bs(b, 40, 46)),
                 motor_no=_i(_bs(b, 46, 49)), motor_2r=_f(_bs(b, 49, 55)),
                 boat_no=_i(_bs(b, 55, 58)), boat_2r=_f(_bs(b, 58, 64)),
+                **setsu_fields(_bs(b, 65, 77)),
             ))
     return races, entries
+
+
+def setsu_fields(raw: str) -> dict:
+    """番組表の「今節成績」欄（65〜77バイト目）。前日までの今節の着順が1日2枠×6日で並ぶ
+    （例 "565         "、空白は空き枠）。1〜6 のほか F・L・K・S などのコードが入る。
+    2026-12-08 の番組表と出走表ページ（今節の着順のリンク）で一致を確認"""
+    codes = raw.replace(" ", "").replace("\u3000", "")
+    pts, n = setsu_stats(codes)
+    return dict(setsu_codes=codes, setsu_pts=pts, setsu_n=n)
 
 
 # ---------------------------------------------------------------- 競走成績 K

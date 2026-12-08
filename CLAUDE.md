@@ -53,3 +53,11 @@
   - 成績は pred_value（期待値重視）と paired_value（同じレースの的中重視＝直前予想との比較）。期待値重視の的中率は「その券種を買ったレース数（n）」が分母
   - 画面の方針は localStorage（betMode）に保存。的中重視は1着予測70%以上に「堅実」
   - テストは conftest で通信を止めている（以前は差し替え漏れがあると実サイトに行けた）
+- 2026-12-08 直近の調子（form）と今節の調子（setsu）を本番モデル（pre・live の1着モデルと places）に追加
+  - 定義は features.py（compare_features.py と同じ）。着順点 1:10 2:8 3:6 4:4 5:2 6:1、F・L・欠場などは数えない。form は前日までの指数平均（α=0.2）
+  - setsu は学習・朝予想とも番組表の「今節成績」欄（65〜77バイト目）、選手交代時は出走表（予想日より前の分だけ）。12/8 の実物で番組表・出走表・成績からの計算の3つが一致
+  - 当日予想用に site/data/racer_form.json（racer_st.json と同じ形）。翌朝の照合で racer_st.json と同時に1日1回更新
+  - Predictor はモデルの features に form/setsu がある時だけ使う（旧モデルも動く）。新モデルなのに racer_form.json が無ければ失敗させる
+  - 再学習は .github/workflows/retrain.yml。BOATRACE_OFFLINE=1 で公式サイトには取りに行かず、places-v1-a/b/c と fetch-cache のキャッシュだけで前日まで取り込む。racer_st/racer_form の as_of が戻る時は失敗
+  - モデル更新の当日（today.json に今節成績が無い）は、取得済みの番組表から補完する（daily.backfill_setsu）
+  - 初回の再学習（2026-12-08）はキャッシュに 12/5 の K・B と 12/6 の B が無く、学習データは 12/4 まで。racer_st は日次の 12/7 を残し、racer_form は取得済みの K で 12/7 まで進めた。結果は docs/VALIDATION.md 末尾
