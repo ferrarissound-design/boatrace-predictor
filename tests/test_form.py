@@ -291,3 +291,36 @@ def test_retrain_last_day_stops_at_gap(monkeypatch, tmp_path):
             p.write_bytes(b"x")
     download.lzh_path("B", dt.date(2026, 12, 7)).write_bytes(b"x")   # 12/7 は K が無い
     assert rc.last_day("2026-12-05") == "2026-12-06"
+
+
+def test_retrain_catch_up(monkeypatch, tmp_path):
+    """学習データが毎日の racer_st.json より古い時: 平均STは古い方（毎日更新分）を残し、
+    直近の調子はキャッシュの競走成績で1日ずつ追いつかせ、無い日で止まる"""
+    import datetime as dt
+    import importlib.util
+    from boatrace import download, parse
+    spec = importlib.util.spec_from_file_location("rc", Path(__file__).resolve().parents[1] / "scripts" / "retrain_check.py")
+    rc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rc)
+    monkeypatch.setattr(rc, "ROOT", tmp_path)
+    monkeypatch.setenv("BOATRACE_OFFLINE", "1")   # catch_up が設定する値をテスト後に戻す
+    data = tmp_path / "site" / "data"
+    data.mkdir(parents=True)
+    (data / "racer_st.json").write_text(json.dumps(dict(as_of="2026-12-04", ema={"1": 0.2})))
+    (data / "racer_form.json").write_text(json.dumps(dict(as_of="2026-12-04", ema={"4001": 5.0})))
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(dict(as_of="2026-12-07", ema={"1": 0.1})))
+    have = {dt.date(2026, 12, 5), dt.date(2026, 12, 6)}
+
+    def read_text(kind, d):
+        if d not in have:
+            raise RuntimeError("キャッシュに無い")
+        return "K"
+    monkeypatch.setattr(download, "read_text", read_text)
+    monkeypatch.setattr(parse, "parse_k", lambda t, d: ([], [dict(jcd=1, rno=1, waku=1, toban=4001,
+                                                                    finish_code="01", finish=1)]))
+    rc.catch_up(str(old))
+    assert json.loads((data / "racer_st.json").read_text())["as_of"] == "2026-12-07"
+    f = json.loads((data / "racer_form.json").read_text())
+    assert f["as_of"] == "2026-12-06"
+    assert f["ema"]["4001"] == pytest.approx(0.8 * (0.8 * 5 + 2) + 2, abs=1e-3)

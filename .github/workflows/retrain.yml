@@ -70,6 +70,7 @@ jobs:
       - name: 1着モデル（検証のあと全期間で学習）
         run: |
           python -m boatrace.train --valid-from 2025-12-05 --save-model | tee work/train_log.txt
+          python scripts/retrain_check.py catch-up work/racer_st_before.json | tee -a "$GITHUB_STEP_SUMMARY"
           python scripts/retrain_check.py as-of work/racer_st_before.json
           cp work/validation.json docs/validation.json
       - name: 着順別モデル（比較のあと全期間で学習）

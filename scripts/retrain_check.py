@@ -3,6 +3,10 @@
   python scripts/retrain_check.py last-day 2026-12-05   キャッシュに K・B が両方そろって続いている最後の日
   python scripts/retrain_check.py setsu                  番組表の今節成績と、成績から作った今節成績の一致率
   python scripts/retrain_check.py as-of OLD_RACER_ST     新しい racer_st.json が古いものより前に戻っていないか
+  python scripts/retrain_check.py catch-up OLD_RACER_ST  取り込みの最終日が古い racer_st.json より前の時、
+      平均STは毎日更新してきた古い racer_st.json を残し、直近の調子（racer_form.json）は
+      キャッシュにある競走成績（K）で古い racer_st.json の日付まで1日ずつ追いつかせる
+      （公式サイトには取りに行かない。K が無い日で止まり、残りの日を表示する）
 """
 import datetime as dt
 import json
@@ -47,8 +51,42 @@ def as_of(old: str) -> None:
     for name in ("racer_st.json", "racer_form.json"):
         n = json.loads((ROOT / "site" / "data" / name).read_text())["as_of"]
         print(name, "as_of", o, "→", n)
-        if n < o:
+        if n < o and name == "racer_st.json":
             sys.exit(f"{name} が前の日付に戻る（{o} → {n}）。取り込みの最終日を確認")
+
+
+def catch_up(old: str) -> None:
+    import os
+    import shutil
+    from boatrace.download import read_text
+    from boatrace.features import update_form_ema
+    from boatrace.parse import parse_k
+    os.environ.setdefault("BOATRACE_OFFLINE", "1")
+    data = ROOT / "site" / "data"
+    target = json.loads(Path(old).read_text())["as_of"]
+    st = json.loads((data / "racer_st.json").read_text())
+    if st["as_of"] < target:
+        shutil.copy(old, data / "racer_st.json")
+        print(f"racer_st.json: 毎日更新してきたもの（{target} まで）を残す（学習データは {st['as_of']} まで）")
+    fp = data / "racer_form.json"
+    fm = json.loads(fp.read_text())
+    d = dt.date.fromisoformat(fm["as_of"]) + dt.timedelta(days=1)
+    while d.isoformat() <= target:
+        try:
+            tk = read_text("K", d)
+        except Exception as e:  # オフラインでキャッシュに無い
+            print(f"racer_form.json: {d} の競走成績がキャッシュに無いので {fm['as_of']} で止める（{e}）")
+            break
+        if tk is not None:  # 開催のない日（ファイルなし）は飛ばす
+            _, entries = parse_k(tk, d.isoformat())
+            update_form_ema(fm["ema"], [(e["jcd"], e["rno"], e["waku"], e["toban"], e["finish_code"],
+                                         e["finish"]) for e in entries])
+        fm["as_of"] = d.isoformat()
+        d += dt.timedelta(days=1)
+    fp.write_text(json.dumps(fm, ensure_ascii=False))
+    print(f"racer_form.json as_of {fm['as_of']}（目標 {target}）")
+    if fm["as_of"] != target:
+        print(f"::warning::racer_form.json が {fm['as_of']} まで。{target} まで追いつかせてから本番に入れること")
 
 
 if __name__ == "__main__":
@@ -57,6 +95,8 @@ if __name__ == "__main__":
         print(last_day(sys.argv[2]))
     elif cmd == "setsu":
         setsu()
+    elif cmd == "catch-up":
+        catch_up(sys.argv[2])
     elif cmd == "as-of":
         as_of(sys.argv[2])
     else:
