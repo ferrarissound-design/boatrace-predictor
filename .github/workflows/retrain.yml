@@ -60,6 +60,7 @@ jobs:
       - name: 取り込み（取得はしない）
         run: |
           echo "LZH: $(find cache/raw -name '*.lzh' | wc -l) files"
+          echo "直近のLZH（毎日の処理のキャッシュ分を含む）:"; ls cache/raw/K/202612 cache/raw/B/202612 2>/dev/null | tr '\n' ' '; echo
           END=$(python scripts/retrain_check.py last-day 2026-12-05)
           echo "取り込みの最終日: $END" | tee -a "$GITHUB_STEP_SUMMARY"
           python -m boatrace.dataset 2023-12-01 "$END"
