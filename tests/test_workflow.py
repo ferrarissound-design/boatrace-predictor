@@ -37,6 +37,27 @@ def test_update_starts_from_latest_and_fails_on_push_error():
     assert "continue-on-error" not in up["steps"][i_push]
 
 
+def test_deploy_waits_for_artifact_and_retries_once():
+    w, _ = daily()
+    up = w["jobs"]["update"]
+    assert w["permissions"]["actions"] == "read"             # 成果物の一覧を読む
+    steps = up["steps"]
+    i_upload = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/upload-pages-artifact"))
+    i_wait = next(i for i, s in enumerate(steps) if s.get("name") == "公開用の成果物が見えるまで待つ")
+    i_deploy = next(i for i, s in enumerate(steps) if s.get("id") == "deploy")
+    i_retry = next(i for i, s in enumerate(steps) if s.get("id") == "deploy_retry")
+    assert i_upload < i_wait < i_deploy < i_retry
+    name = steps[i_upload]["with"]["name"]
+    assert steps[i_wait]["env"]["ARTIFACT"] == name
+    assert steps[i_deploy]["with"]["artifact_name"] == name
+    assert steps[i_retry]["with"]["artifact_name"] == name
+    # 1回目の失敗だけ許し、やり直しの失敗はジョブの失敗にする
+    assert steps[i_deploy]["continue-on-error"] is True
+    assert "continue-on-error" not in steps[i_retry]
+    assert steps[i_retry]["if"] == "steps.deploy.outcome == 'failure'"
+    assert "deploy_retry" in up["environment"]["url"]
+
+
 def test_next_run_is_chained_even_after_failure():
     w, _ = daily()
     nx = w["jobs"]["next"]

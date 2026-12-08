@@ -31,6 +31,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  actions: read      # 公開用の成果物が一覧に出たかを確かめるため
 
 concurrency:
   group: daily
@@ -43,7 +44,7 @@ jobs:
     timeout-minutes: 40
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,7 +81,31 @@ jobs:
         with:
           path: site
           name: github-pages-${{ github.run_attempt }}
+      # アップロード直後は、成果物の一覧にまだ出てこないことがある。
+      # 12/7〜8 に deploy-pages が「Found 0 artifact(s)」で5回失敗した（アップロード完了の0.4秒後に探していた）。
+      # deploy-pages と同じ一覧（この実行の成果物）に出てくるまで待ってから公開する
+      - name: 公開用の成果物が見えるまで待つ
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: github-pages-${{ github.run_attempt }}
+        run: |
+          for i in $(seq 1 30); do
+            n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${ARTIFACT}" --jq '.total_count' || echo 0)
+            if [ "${n:-0}" -ge 1 ]; then echo "成果物 ${ARTIFACT} を確認（${i}回目）"; exit 0; fi
+            sleep 2
+          done
+          echo "::warning::成果物 ${ARTIFACT} が60秒たっても一覧に出ないが、公開を試みる"
       - id: deploy
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      # それでも失敗したら、少し待って1回だけやり直す（2回目の失敗は失敗扱い）
+      - name: 公開に失敗したら少し待つ
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
