@@ -4,6 +4,7 @@ name: Retrain models
 #   places-v1-a/b/c- : Train places が保存した 2023-12-01〜2026-12-04
 #   fetch-cache-      : 毎日の処理が残している直近数日（その後〜前日まで）
 # claude/** ブランチで動かすと結果をそのブランチに、main で手動実行すると main にコミットする。
+# （ブランチでは、このファイルを変えた push で動く）
 on:
   push:
     branches: ["claude/**"]
