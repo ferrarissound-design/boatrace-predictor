@@ -3,9 +3,10 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 
-function screen(fetch) {
+function screen(fetch, extra = {}) {
   const app = {}, retry = {}, updated = {classList:{toggle(){}}};
   const context = vm.createContext({
+    ...extra,
     fetch, AbortController, navigator:{}, location:{hash:"#/stats"},
     window:{addEventListener(){},scrollTo(){}},
     document:{getElementById:id=>({app,retry,updated})[id],querySelectorAll:()=>[],
@@ -66,4 +67,92 @@ test("更新ボタンでその場で読み直す",async()=>{
   assert.match(app.innerHTML,/2026\/12\/07 開催 1場/);
   assert.equal(run("B.disabled"),false);
   assert.equal(run("B.textContent"),"更新");
+});
+
+// ---------------------------------------------------------------- 的中重視／期待値重視
+function storage(init = {}) {
+  const m = new Map(Object.entries(init));
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), m };
+}
+const boats = (p) => p.map((x, i) => ({ waku: i + 1, name: "選手" + (i + 1), cls: "A1", p: x, reasons: [] }));
+const noPicks = { win: [], place: [], exacta: [], quinella: [], trifecta: [] };
+const basePicks = { win: [{ combo: "1", p: 0.75 }], place: [{ combo: "1", p: 0.9 }], exacta: [{ combo: "1-2", p: 0.3 }],
+  quinella: [{ combo: "1-2", p: 0.35 }], trifecta: [{ combo: "1-2-3", p: 0.12, band: "本命" }] };
+const DAY = `TODAY={date:"2026-12-08",venues:[{jcd:7,name:"蒲郡",title:"t",grade:"一般",races:[
+  {rno:1,deadline:"20:00",live:true,boats:${JSON.stringify(boats([0.75, 0.1, 0.05, 0.04, 0.03, 0.03]))},picks:${JSON.stringify(basePicks)},
+   value_picks:{win:[],place:[],exacta:[{combo:"2-1",p:0.05,odds:30.0,ev:1.5}],quinella:[],trifecta:[{combo:"1-3-2",p:0.02,odds:62.0,ev:1.24}]},
+   odds_updated:"19:40",odds_at:"2026-12-08T19:41:00+09:00"},
+  {rno:2,deadline:"20:30",live:true,boats:${JSON.stringify(boats([0.4, 0.2, 0.15, 0.1, 0.1, 0.05]))},picks:${JSON.stringify(basePicks)},
+   value_picks:${JSON.stringify(noPicks)}},
+  {rno:3,deadline:"21:00",live:false,boats:${JSON.stringify(boats([0.4, 0.2, 0.15, 0.1, 0.1, 0.05]))},picks:${JSON.stringify(basePicks)},
+   value_picks:null}]}]};
+  location.hash="#/";Date.now=()=>deadlineDate(TODAY.date,"19:45");`;
+
+test("的中重視では1着予測70%以上に「堅実」",()=>{
+  const {app,run}=screen(undefined, {localStorage:storage()});
+  run(DAY + "renderToday()");
+  assert.match(app.innerHTML,/data-mode="hit" class="on" aria-pressed="true"/);
+  assert.equal((app.innerHTML.match(/class="tag steady">堅実/g)||[]).length, 2); // 1Rだけ（締切間近と場の一覧に1回ずつ）
+  assert.doesNotMatch(app.innerHTML,/tag ev/);
+});
+
+test("期待値重視に切り替えると期待値と見送りを出し、選択を保存する",()=>{
+  const st=storage();
+  const {app,run}=screen(undefined, {localStorage:st});
+  run(DAY + 'setMode("value")');
+  assert.equal(st.m.get("betMode"),"value");
+  assert.match(app.innerHTML,/data-mode="value" class="on" aria-pressed="true"/);
+  assert.match(app.innerHTML,/期待値150%/);           // 一番期待値が高い買い目
+  assert.match(app.innerHTML,/妙味なし（見送り）/);
+  assert.match(app.innerHTML,/直前オッズ待ち/);
+  assert.doesNotMatch(app.innerHTML,/堅実/);
+  run('Date.now=()=>deadlineDate(TODAY.date,"21:05");renderToday()');
+  assert.match(app.innerHTML,/期待値の記録なし/);
+  assert.doesNotMatch(app.innerHTML,/直前オッズ待ち/);
+  run('Date.now=()=>deadlineDate(TODAY.date,"19:45")');
+  run('location.hash="#/race/7/1";renderToday()');
+  assert.match(app.innerHTML,/期待値重視の買い目（最大 期待値150%）/);
+  assert.match(app.innerHTML,/30\.0倍/);
+  assert.match(app.innerHTML,/19:40 時点/);
+  run('location.hash="#/race/7/3";renderToday()');
+  assert.match(app.innerHTML,/直前オッズはまだありません/);
+  assert.match(app.innerHTML,/参考: 的中重視の買い目/);
+});
+
+test("保存した方針で起動し、詳細でも切り替えられる",()=>{
+  const {app,run}=screen(undefined, {localStorage:storage({betMode:"value"})});
+  run(DAY + 'location.hash="#/race/7/2";renderToday()');
+  assert.match(app.innerHTML,/すべて見送り/);
+  run('setMode("hit")');
+  assert.match(app.innerHTML,/おすすめ（確率の高い順）/);
+  run('location.hash="#/race/7/1";renderToday()');
+  assert.match(app.innerHTML,/class="tag steady">堅実/);
+});
+
+test("localStorage が使えなくても切り替えられる",()=>{
+  const {app,run}=screen(undefined, {localStorage:{getItem(){throw new Error("x")},setItem(){throw new Error("x")}}});
+  run(DAY + 'renderToday();setMode("value")');
+  assert.match(app.innerHTML,/期待値150%/);
+});
+
+test("成績に的中重視と期待値重視の比較を出す",()=>{
+  const {run}=screen();
+  const agg=(races,skip,win)=>({races,skip,bets:{win,place:{points:0,hits:0,ret:0,n:0},exacta:{points:0,hits:0,ret:0,n:0},
+    quinella:{points:0,hits:0,ret:0,n:0},trifecta:{points:0,hits:0,ret:0,n:0}}});
+  const d={schema:2,races:2,hold:0,bets:agg(2,0,{points:2,hits:1,ret:150,n:2}).bets,
+    pred_pre:agg(2,0,{points:2,hits:1,ret:150,n:2}),pred_live:agg(2,0,{points:2,hits:1,ret:150,n:2}),
+    paired:{races:0,pre:agg(0,0,{points:0,hits:0,ret:0,n:0}),live:agg(0,0,{points:0,hits:0,ret:0,n:0}),waku1:{races:0,hits:0,ret:0}},
+    waku1:{races:2,hits:1,ret:150},
+    pred_value:agg(2,1,{points:1,hits:1,ret:450,n:1}),
+    paired_value:{races:2,live:agg(2,0,{points:2,hits:1,ret:150,n:2}),value:agg(2,1,{points:1,hits:1,ret:450,n:1})}};
+  const html=run(`statsHTML([{month:"2026-12",days:{"2026-12-08":${JSON.stringify(d)}}}])`);
+  assert.match(html,/的中重視 vs 期待値重視/);
+  assert.match(html,/見送り1/);
+  assert.match(html,/450\.0%/);   // 期待値重視の単勝回収率
+  assert.match(html,/1R買い/);
+  // 旧形式の日（期待値の記録なし）が混じっても壊れない
+  const old=run(`statsHTML([{month:"2026-11",days:{"2026-11-30":{schema:2,races:1,hold:0,bets:${JSON.stringify(d.bets)},
+    pred_pre:${JSON.stringify(d.pred_pre)},pred_live:${JSON.stringify(d.pred_live)},paired:${JSON.stringify(d.paired)},waku1:{races:1,hits:1,ret:150}}}}])`);
+  assert.doesNotMatch(old,/NaN/);
+  assert.doesNotMatch(old,/的中重視 vs/);
 });

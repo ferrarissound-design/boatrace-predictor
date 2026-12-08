@@ -1,5 +1,6 @@
 """テスト用の共通部品。公式サイトには一切アクセスしない（取得関数はすべて差し替える）。"""
 import datetime as dt
+import itertools
 import json
 import shutil
 from pathlib import Path
@@ -77,6 +78,17 @@ def before(ready=True, scratched=(), subs=None):
                 ready=ready and all(b["exhibition"] for b in racing))
 
 
+def odds_table(rate=0.75, updated="09:35"):
+    """live.odds の戻り値の形。どの組も「当たる確率が均等なら払戻率 rate」になるオッズ"""
+    w = [str(i) for i in range(1, 7)]
+    j = lambda t: "-".join(t)
+    return dict(win={x: rate * 6 for x in w}, place={x: rate * 3 for x in w},
+                exacta={j(t): rate * 30 for t in itertools.permutations(w, 2)},
+                quinella={j(t): rate * 15 for t in itertools.combinations(w, 2)},
+                trifecta={j(t): rate * 120 for t in itertools.permutations(w, 3)},
+                updated=updated)
+
+
 class Fake:
     """公式サイトの代わり。各テストで中身を書き換える"""
 
@@ -90,6 +102,8 @@ class Fake:
         self.pay_error = None
         self.before = {}           # (jcd, rno) -> dict または例外
         self.racelist = {}         # (jcd, rno) -> dict または例外
+        self.odds = {}             # (jcd, rno) -> dict または例外。無ければ締切後扱い（使わない）
+        self.on_odds = None        # odds 呼び出し時のフック
         self.calls = []
         self.on_before = None      # beforeinfo 呼び出し時のフック
 
@@ -123,6 +137,18 @@ class Fake:
             raise v
         return v
 
+    def get_odds(self, date, jcd, rno):
+        from boatrace import live
+        self.calls.append(("odds", jcd, rno))
+        if self.on_odds:
+            self.on_odds()
+        v = self.odds.get((jcd, rno))
+        if v is None:
+            raise live.OddsClosed("テスト: オッズなし")
+        if isinstance(v, Exception):
+            raise v
+        return v
+
     def get_racelist(self, date, jcd, rno):
         self.calls.append(("racelist", jcd, rno))
         v = self.racelist.get((jcd, rno))
@@ -131,6 +157,16 @@ class Fake:
         if isinstance(v, Exception):
             raise v
         return v
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """テストから公式サイトに取りに行かないように、通信そのものを止める"""
+    from boatrace import http
+
+    def blocked(url):
+        raise AssertionError(f"テスト中に通信しようとした: {url}")
+    monkeypatch.setattr(http, "_curl", blocked)
 
 
 @pytest.fixture
@@ -152,6 +188,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "pay", fake.pay)
     monkeypatch.setattr(live, "beforeinfo", fake.beforeinfo)
     monkeypatch.setattr(live, "racelist", fake.get_racelist)
+    monkeypatch.setattr(live, "odds", fake.get_odds)
     fake.data = data
     fake.today = lambda: json.loads((data / "today.json").read_text())
     return fake

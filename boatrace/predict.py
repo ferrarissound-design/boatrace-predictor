@@ -8,7 +8,7 @@ import pandas as pd
 from .config import DATA
 from .features import raw_features
 from .places import probabilities, joint_markets
-from .model import picks, softmax_masked
+from .model import harville, picks, softmax_masked, value_picks
 
 # 根拠の表示でまとめる特徴量
 REASON_GROUP = {
@@ -91,4 +91,12 @@ class Predictor:
             for key in ("exacta", "quinella"):
                 bets[key] = [b for b in bets[key] if b["p"] > 0]
         return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets,
-                    places_model=self.places_id if markets is not None else None)
+                    places_model=self.places_id if markets is not None else None,
+                    # 期待値重視の買い目を後から計算するための各券種の確率（保存はしない）
+                    markets=(markets if markets is not None else harville(p), p))
+
+    @staticmethod
+    def value(res: dict, odds: dict) -> dict:
+        """race() の結果と直前オッズから、期待値重視の買い目"""
+        markets, p = res["markets"]
+        return value_picks(p, odds, markets)

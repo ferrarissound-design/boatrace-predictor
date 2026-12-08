@@ -75,6 +75,46 @@ def picks(p, markets=None):
     )
 
 
+# 期待値重視の買い目: 期待値（予測確率 × オッズ）が EV_MIN 以上で、確率が最低ラインを
+# 超えるものを期待値の高い順に、券種ごとの上限点数まで。極端な低確率の組は、予測確率の
+# わずかな誤差で期待値が大きくぶれるので除く
+EV_MIN = 1.0
+VALUE_MIN_P = dict(win=0.05, place=0.10, exacta=0.02, quinella=0.03, trifecta=0.008)
+VALUE_MAX = dict(win=1, place=1, exacta=3, quinella=3, trifecta=6)
+
+
+def market_probs(p, markets=None) -> dict:
+    """券種ごとの {組番: 予測確率}（組番の書き方は公式のオッズ表と同じ。2連複は小さい枠が先）"""
+    ex, qu, tri, top2 = harville(p) if markets is None else markets
+    fmt = lambda t: "-".join(str(i + 1) for i in t)
+    return dict(
+        win={str(i + 1): float(p[i]) for i in range(len(p))},
+        place={str(i + 1): float(top2[i]) for i in range(len(top2))},
+        exacta={fmt(k): float(v) for k, v in ex.items()},
+        quinella={fmt(sorted(k)): float(v) for k, v in qu.items()},
+        trifecta={fmt(k): float(v) for k, v in tri.items()},
+    )
+
+
+def value_picks(p, odds: dict, markets=None) -> dict:
+    """期待値重視の買い目。odds: {券種: {組番: オッズ}}（複勝は下限オッズ）。
+    条件を満たす組が無い券種は空リスト（見送り）。"""
+    probs = market_probs(p, markets)
+    out = {}
+    for bt, mx in VALUE_MAX.items():
+        cands = []
+        for c, pr in probs[bt].items():
+            o = (odds.get(bt) or {}).get(c)
+            if o is None or pr < VALUE_MIN_P[bt]:
+                continue
+            ev = pr * o
+            if ev >= EV_MIN:
+                cands.append((ev, pr, o, c))
+        cands.sort(key=lambda x: (-x[0], -x[1]))
+        out[bt] = [dict(combo=c, p=round(pr, 4), odds=o, ev=round(ev, 3)) for ev, pr, o, c in cands[:mx]]
+    return out
+
+
 def band(p: float) -> str:
     """3連単の確率帯。3連単120通りの平均は約0.8%。"""
     if p >= 0.08:
