@@ -176,6 +176,12 @@ def env(tmp_path, monkeypatch):
     data.mkdir()
     for f in ("model.json", "racer_st.json"):
         shutil.copy(ROOT / "site" / "data" / f, data / f)
+    # 直近の調子（本番ではモデルと一緒に保存する）。無ければ空で用意する
+    rf = ROOT / "site" / "data" / "racer_form.json"
+    if rf.exists():
+        shutil.copy(rf, data / "racer_form.json")
+    else:
+        (data / "racer_form.json").write_text(json.dumps(dict(as_of="2026-12-01", ema={})))
     monkeypatch.setattr(daily, "DATA", data)
     monkeypatch.setattr(daily, "WORK", tmp_path / "work")
     monkeypatch.setattr(daily, "CACHE", tmp_path / "cache")

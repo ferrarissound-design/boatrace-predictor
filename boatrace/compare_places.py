@@ -29,7 +29,8 @@ def complete(entries):
 def inputs(rows, model):
     """着順や本番進入を入力しない。補完・標準化には学習期間の値だけを使う。"""
     data = rows.fillna(model["fill"])
-    x = raw_features(data, "pre", model["venue_course"], model["st_mean"])
+    x = raw_features(data, "pre", model["venue_course"], model["st_mean"],
+                     features=model["features"], form_mean=model.get("form_mean"))
     z = (x[model["features"]] - np.asarray(model["mean"])) / np.asarray(model["sd"])
     if not np.isfinite(z.to_numpy()).all():
         raise ValueError("特徴量に欠損または無限大があります")
@@ -38,10 +39,11 @@ def inputs(rows, model):
 
 def train(entries):
     st = float(entries.avg_st.mean())
-    w, mu, sd, vc, n = fit_kind(entries, "pre", st, 1.0)
+    fm = float(entries.form.mean()) if "form" in entries and entries.form.notna().any() else None
+    w, mu, sd, vc, n = fit_kind(entries, "pre", st, 1.0, form_mean=fm)
     rows, order = complete(entries)
     model = dict(first=w.tolist(), features=list(mu.index), mean=mu.tolist(), sd=sd.tolist(),
-                 venue_course=vc, st_mean=st, first_races=n, place_races=len(order),
+                 venue_course=vc, st_mean=st, form_mean=fm, first_races=n, place_races=len(order),
                  fill=entries[["motor_2r", "boat_2r"]].mean().to_dict())
     x = inputs(rows, model)
     model["second"] = fit_stage(x, order, 1)

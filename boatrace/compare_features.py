@@ -27,12 +27,12 @@ import numpy as np
 import pandas as pd
 
 from .config import WORK
-from .features import FEATURES, LABELS, raw_features, venue_course_table
+from .features import (FEATURES_BASE, FORM_ALPHA, LABELS, POINTS, finish_points, raw_features,
+                       setsu_form, venue_course_table)
+from .features import form_ema as _form_ema
 from .model import fit, picks, settle, to_tensor, win_probs
 from .train import REFUND_CODES, load, standardize, with_waku_course
 
-POINTS = {1: 10.0, 2: 8.0, 3: 6.0, 4: 4.0, 5: 2.0, 6: 1.0}   # 一般戦の着順点
-FORM_ALPHA = 0.2
 WDIR_PRIOR = 300.0      # 風向係数の縮小（風速^2 の仮想合計）
 BETS = ("win", "place", "exacta", "quinella", "trifecta")
 NPOINTS = dict(win=1, place=1, exacta=3, quinella=3, trifecta=6)
@@ -51,46 +51,10 @@ for _f in ("nat_win", "avg_st", "motor_2r", "ex_diff"):
 
 
 # ------------------------------------------------------------ 先に作る列（未来を使わない）
-def finish_points(E: pd.DataFrame) -> pd.Series:
-    f = pd.to_numeric(E["finish"], errors="coerce")
-    ok = E["finish_code"].str.fullmatch(r"0?[1-6]").fillna(False)
-    return f.where(ok).map(POINTS)
-
-
+# 着順点・直近の調子・今節の調子の定義は features.py（本番モデルと同じもの）
 def form_ema(E: pd.DataFrame) -> pd.Series:
     """各出走の「その日より前」の着順点の指数平均。"""
-    E = E.assign(_pts=finish_points(E)).sort_values(["date", "jcd", "rno", "waku"])
-    ema: dict[int, float] = {}
-    out = pd.Series(np.nan, index=E.index)
-    for _, g in E.groupby("date", sort=True):
-        out.loc[g.index] = [ema.get(t, np.nan) for t in g["toban"]]
-        ok = g[g["_pts"].notna()]
-        for t, p in zip(ok["toban"], ok["_pts"]):
-            ema[t] = p if t not in ema else (1 - FORM_ALPHA) * ema[t] + FORM_ALPHA * p
-    return out
-
-
-def setsu_form(E: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
-    """同じ場・同じ節タイトルの「前日まで」の平均着順点と出走数。"""
-    pts = finish_points(E)
-    d = E.assign(_pts=pts.fillna(0.0), _n=pts.notna().astype(float))
-    day = (d.groupby(["toban", "jcd", "title", "date"])[["_pts", "_n"]].sum().reset_index()
-           .sort_values(["toban", "jcd", "title", "date"]))
-    g = day.groupby(["toban", "jcd", "title"])
-    day["prev_date"] = g["date"].shift(1)
-    # 節の区切り: 前に走った日から7日を超えて空いたら別の節（同じタイトルの翌年の開催など）
-    gap = (pd.to_datetime(day["date"]) - pd.to_datetime(day["prev_date"])).dt.days
-    day["block"] = (gap.isna() | (gap > 7)).astype(int).groupby(
-        [day["toban"], day["jcd"], day["title"]]).cumsum()
-    gb = day.groupby(["toban", "jcd", "title", "block"])
-    day["cum_pts"] = gb["_pts"].cumsum() - day["_pts"]
-    day["cum_n"] = gb["_n"].cumsum() - day["_n"]
-    m = E[["toban", "jcd", "title", "date"]].merge(
-        day[["toban", "jcd", "title", "date", "cum_pts", "cum_n"]], how="left",
-        on=["toban", "jcd", "title", "date"])
-    n = pd.Series(m["cum_n"].to_numpy(), index=E.index).fillna(0.0)
-    p = pd.Series(m["cum_pts"].to_numpy(), index=E.index)
-    return (p / n.where(n > 0)), n
+    return _form_ema(E)[0]
 
 
 def wind_dir_table(tr: pd.DataFrame, vc: dict) -> dict:
@@ -107,7 +71,8 @@ def wind_dir_table(tr: pd.DataFrame, vc: dict) -> dict:
 
 # ------------------------------------------------------------ 特徴量
 def build(E: pd.DataFrame, kind: str, extras: tuple, ctx: dict) -> pd.DataFrame:
-    X = raw_features(E, kind, ctx["vc"], ctx["st_mean"])
+    # 基準は調子の特徴量を入れる前の構成。追加候補は extras で足す
+    X = raw_features(E, kind, ctx["vc"], ctx["st_mean"], features=FEATURES_BASE[kind])
     c = (E["course"] if kind == "live" else E["waku"]).fillna(E["waku"]).astype(int)
     if "inter" in extras:
         base = ["nat_win", "avg_st", "motor_2r"] + (["ex_diff"] if kind == "live" else [])

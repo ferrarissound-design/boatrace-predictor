@@ -7,6 +7,7 @@
 取得には curl を使う。www1.mbrace.or.jp の前段（Akamai）が Python requests からの
 接続を 403 にする一方、同じ User-Agent の curl は 200 を返すため（2026-12-05 確認）。
 """
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -33,10 +34,16 @@ def _curl(url: str) -> tuple[int, bytes]:
     return int(code), body
 
 
+class Offline(RuntimeError):
+    """BOATRACE_OFFLINE=1 の時に、キャッシュに無いものを取りに行こうとした"""
+
+
 def get(url: str, cache_path: Path | None = None, retries: int = 3) -> bytes:
     global _last
     if cache_path is not None and cache_path.exists():
         return cache_path.read_bytes()
+    if os.environ.get("BOATRACE_OFFLINE") == "1":  # 再学習など、キャッシュだけで動かす時
+        raise Offline(f"オフライン指定のため取得しない: {url}")
     err = None
     retried_403 = False
     attempt = 0

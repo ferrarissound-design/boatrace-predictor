@@ -26,7 +26,7 @@ import traceback
 from . import live
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import read_text
-from .features import update_st_ema
+from .features import update_form_ema, update_st_ema
 from .model import settle
 from .parse import parse_b, parse_k
 from .predict import Predictor
@@ -42,7 +42,8 @@ WAIT_ERROR_AFTER = dt.time(8, 0)         # この時刻を過ぎても番組表�
 NO_RACES_AFTER = dt.time(10, 0)
 HOLD_MSG = "選手交代を検知しました。最新情報を取得できないため、予想を一時停止しています。"
 BOAT_KEYS = ("waku", "toban", "name", "age", "branch", "weight", "cls", "nat_win", "nat_2r",
-             "loc_win", "loc_2r", "motor_no", "motor_2r", "boat_no", "boat_2r")
+             "loc_win", "loc_2r", "motor_no", "motor_2r", "boat_no", "boat_2r",
+             "setsu_pts", "setsu_n")   # 今節の調子（番組表の今節成績。交代時は出走表）
 # 予想に必要で、出走表から取れないと交代後の予想を出せない項目
 SUB_REQUIRED = ("toban", "cls", "nat_win", "loc_win", "motor_2r", "boat_2r")
 
@@ -137,7 +138,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
         return None, PARSE_ERROR, f"番組表の解析に失敗: {e}"
     by_v = {}
     for r in races:
-        boats = [{k: e[k] for k in BOAT_KEYS} for e in entries
+        boats = [{k: e.get(k) for k in BOAT_KEYS} for e in entries
                  if e["jcd"] == r["jcd"] and e["rno"] == r["rno"]]
         res = pred.race(boats, r["jcd"], "pre")
         for b in boats:
@@ -240,7 +241,7 @@ def refresh_live(T: dict, pred: Predictor):
                 for w in subs:
                     b = by_w[w]
                     b["sub"] = dict(from_toban=b["toban"], from_name=b["name"])
-                    b.update({k: card[w][k] for k in BOAT_KEYS})
+                    b.update({k: card[w].get(k) for k in BOAT_KEYS})
                     b["reasons"] = []
                 # モーター・ボートの割り当ても出走表の最新に合わせる
                 for w, b in by_w.items():
@@ -449,14 +450,40 @@ def settle_day(P: dict) -> bool:
         day["list"].append(rec)
     H["days"][P["date"]] = day  # 同じ日をもう一度照合しても上書きになる（二重計上しない）
     jsave(month_p, H)
-    # 平均STの更新（その日の成績を1回だけ反映）
+    # 平均STと直近の調子の更新（その日の成績を1回だけ反映）
     st_p = DATA / "racer_st.json"
     st = jload(st_p)
     if P["date"] > st["as_of"]:
         update_st_ema(st["ema"], [(e["toban"], e["st"], e["st_flag"]) for e in entries])
         st["as_of"] = P["date"]
         jsave(st_p, st)
+    fm_p = DATA / "racer_form.json"
+    fm = jload(fm_p)
+    if fm is not None and P["date"] > fm["as_of"]:
+        update_form_ema(fm["ema"], [(e["jcd"], e["rno"], e["waku"], e["toban"], e["finish_code"], e["finish"])
+                                    for e in entries])
+        fm["as_of"] = P["date"]
+        jsave(fm_p, fm)
     return True
+
+
+def backfill_setsu(T: dict):
+    """今節成績の項目が入る前に作った today.json（モデル更新の当日）に、番組表から今節成績を足す。
+    番組表は取得済み（キャッシュ）のものを読む"""
+    races = [(v, r) for v in T["venues"] for r in v["races"]]
+    if not races or all("setsu_n" in b for _, r in races for b in r["boats"]):
+        return
+    try:
+        _, entries = parse_b(read_text("B", dt.date.fromisoformat(T["date"])), T["date"])
+    except Exception as e:
+        warnings.append(f"今節成績の補完に失敗: {e}")
+        return
+    by = {(e["jcd"], e["rno"], e["waku"], e["toban"]): e for e in entries}
+    for v, r in races:
+        for b in r["boats"]:
+            e = by.get((v["jcd"], r["rno"], b["waku"], b["toban"]))
+            if "setsu_n" not in b and e is not None:
+                b["setsu_pts"], b["setsu_n"] = e.get("setsu_pts"), e.get("setsu_n")
 
 
 def check(T: dict):
@@ -533,6 +560,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
         # 4, 5. 当日の直前予想と結果
         if T["date"] == target and status_of(T) == OK:
             pred = Predictor()  # 平均STが更新されたかもしれないので読み直す
+            backfill_setsu(T)
             refresh_live(T, pred)
             refresh_results(T)
             check(T)
