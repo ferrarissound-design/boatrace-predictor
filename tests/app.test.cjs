@@ -156,3 +156,60 @@ test("成績に的中重視と期待値重視の比較を出す",()=>{
   assert.doesNotMatch(old,/NaN/);
   assert.doesNotMatch(old,/的中重視 vs/);
 });
+
+test("一覧の絞り込みで直前済・堅実・妙味ありだけにできる",()=>{
+  const {app,run}=screen(undefined, {localStorage:storage()});
+  run(DAY + "renderToday()");
+  assert.match(app.innerHTML,/直前済 2/);
+  assert.match(app.innerHTML,/堅実 1/);
+  run('setFilter("pick")');
+  assert.match(app.innerHTML,/1R/);
+  assert.doesNotMatch(app.innerHTML,/2R/);
+  assert.doesNotMatch(app.innerHTML,/3R/);
+  run('setMode("value")');
+  assert.match(app.innerHTML,/妙味あり 1/);
+  assert.match(app.innerHTML,/期待値150%/);
+  assert.doesNotMatch(app.innerHTML,/妙味なし/);
+  run('setFilter("all")');
+  assert.match(app.innerHTML,/3R/);
+});
+
+test("詳細で同場レース切替・次締切リンク・ST/今節・トリガミ注意を出す",()=>{
+  const {app,run}=screen(undefined, {localStorage:storage()});
+  run(DAY);
+  run(`TODAY.venues[0].races[0].boats[0].avg_st=0.14;
+    TODAY.venues[0].races[0].boats[0].setsu_codes="121";
+    TODAY.venues[0].races[0].boats[0].exhibition=6.72;
+    TODAY.venues[0].races[0].boats[0].ex_st=-0.02;
+    TODAY.venues[0].races[0].boats[0].tilt=0.5;
+    TODAY.venues[0].races[0].picks.exacta=[
+      {combo:"1-2",p:0.35,odds:2.1},{combo:"1-3",p:0.2,odds:4.0},{combo:"1-4",p:0.1,odds:6.0}];
+    location.hash="#/race/7/1";renderToday()`);
+  assert.match(app.innerHTML,/次締切 蒲郡2R \(20:30\)/);
+  assert.match(app.innerHTML,/href="#\/race\/7\/2"/);
+  assert.match(app.innerHTML,/ST\.14/);
+  assert.match(app.innerHTML,/今節 121/);
+  assert.match(app.innerHTML,/F\.02/);
+  assert.match(app.innerHTML,/チ\+0\.5/);
+  assert.match(app.innerHTML,/2\.1倍\(ガミ\)/);
+  assert.match(app.innerHTML,/合成1\.12倍/);
+});
+
+test("成績に vp 詳細がある日は期待値120%+の集計も出す",()=>{
+  const {run}=screen();
+  const agg=(races,skip,win)=>({races,skip,bets:{win,place:{points:0,hits:0,ret:0,n:0},exacta:{points:0,hits:0,ret:0,n:0},
+    quinella:{points:0,hits:0,ret:0,n:0},trifecta:{points:0,hits:0,ret:0,n:0}}});
+  const d={schema:2,races:2,hold:0,bets:agg(2,0,{points:2,hits:1,ret:300,n:2}).bets,
+    pred_pre:agg(2,0,{points:2,hits:1,ret:300,n:2}),pred_live:agg(2,0,{points:2,hits:1,ret:300,n:2}),
+    paired:{races:0,pre:agg(0,0,{points:0,hits:0,ret:0,n:0}),live:agg(0,0,{points:0,hits:0,ret:0,n:0}),waku1:{races:0,hits:0,ret:0}},
+    waku1:{races:2,hits:1,ret:150},
+    pred_value:agg(2,0,{points:2,hits:1,ret:300,n:2}),
+    paired_value:{races:2,live:agg(2,0,{points:2,hits:1,ret:300,n:2}),value:agg(2,0,{points:2,hits:1,ret:300,n:2})},
+    list:[
+      {j:7,r:1,vp:{win:[["2",0.25,5.0,1.25,300,1]]}},
+      {j:7,r:2,vp:{win:[["3",0.10,10.5,1.05,0,0]]}}
+    ]};
+  const html=run(`statsHTML([{month:"2026-12",days:{"2026-12-09":${JSON.stringify(d)}}}])`);
+  assert.match(html,/期待値120%\+/);
+  assert.match(html,/300\.0%/);   // 1.25 の1Rだけ買い、300円払戻 → 回収率300%
+});

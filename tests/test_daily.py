@@ -370,3 +370,56 @@ def test_late_substitution_lookup_preserves_last_prediction(env, monkeypatch):
     race = races_of(daily.run(at("09:58")))[0]
     assert not race["hold"]
     assert race["pred_live"] == previous["pred_live"]
+
+
+def test_refresh_live_fetches_closest_deadline_first(env):
+    """場コードが大きくても締切が近いレースを先に取る（前の場の取得待ちで締切をまたぐのを防ぐ）"""
+    r1, e1 = program(jcd=4, deadlines=("10:05",))
+    r2, e2 = program(jcd=24, deadlines=("09:42",))
+    env.program = (r1 + r2, e1 + e2)
+    daily.run(at("07:00"))
+    env.before[(4, 1)] = before()
+    env.before[(24, 1)] = before()
+    env.calls.clear()
+
+    def step_clock():
+        daily._offset += daily.dt.timedelta(minutes=2)
+
+    env.on_before = step_clock
+    T = daily.run(at("09:39"))
+    # 場24（09:42締切）を先に取るので 09:41 時点で間に合い、場4（10:05締切）も続けて取れる
+    before_calls = [c for c in env.calls if c[0] == "before"]
+    assert before_calls == [("before", 24, 1), ("before", 4, 1)]
+    by_jcd = {v["jcd"]: v["races"][0] for v in T["venues"]}
+    assert by_jcd[24]["live"] and by_jcd[4]["live"]
+
+
+def test_prune_cache_keeps_recent_year_lzh_and_removes_old_live_html(env):
+    live_old = daily.CACHE / "live" / "20261201" / "before_04_01.html"
+    live_new = daily.CACHE / "live" / "20261205" / "before_04_01.html"
+    lzh_mid = daily.CACHE / "raw" / "K" / "202611" / "k261115.lzh"    # 21日前: 再学習用に残す
+    lzh_very_old = daily.CACHE / "raw" / "K" / "202509" / "k250901.lzh"  # 400日超: 消す
+    for p in (live_old, live_new, lzh_mid, lzh_very_old):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+    daily.prune_cache(daily.dt.date(2026, 12, 6))
+    assert not live_old.parent.exists()
+    assert live_new.exists()
+    assert lzh_mid.exists()
+    assert not lzh_very_old.exists()
+
+
+def test_boats_include_avg_st_setsu_codes_and_ex_st(env):
+    races, entries = program()
+    for e in entries:
+        e["setsu_codes"] = "132"
+        e["setsu_pts"] = 8.0
+        e["setsu_n"] = 3
+    env.program = (races, entries)
+    T = daily.run(at("07:00"))
+    b0 = races_of(T)[0]["boats"][0]
+    assert b0["setsu_codes"] == "132"
+    assert "avg_st" in b0
+    env.before[(4, 1)] = before()
+    T = daily.run(at("09:40"))
+    assert races_of(T)[0]["boats"][0]["ex_st"] == 0.15
