@@ -1,5 +1,5 @@
 // ページ本体はキャッシュ優先（裏で取り直して次回から新しい版に）、data/*.json はネットワーク優先
-const VERSION = "v7";
+const VERSION = "v8";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const SHELL_CACHE = "shell-" + VERSION;
@@ -18,19 +18,22 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   if (url.pathname.includes("/data/")) {
-    e.respondWith(fetch(e.request).then((res) => {
-      if (res.ok) {
+    e.respondWith((async () => {
+      let res;
+      try { res = await fetch(e.request); } catch { /* Try the saved JSON below. */ }
+      if (res?.ok) {
         const copy = res.clone();
-        caches.open("data").then((c) => c.put(e.request, copy));
+        // A failed cache write should not hide a valid network response.
+        e.waitUntil(caches.open("data").then((c) => c.put(e.request, copy)).catch(() => {}));
+        return res;
       }
-      return res;
-    }).catch(async () => {
-      const hit = await caches.match(e.request);
-      if (!hit) return Response.error();
-      return new Response(hit.body, { headers: {
-        "Content-Type": "application/json", "X-Offline": "1"
-      } });
-    }));
+      if (res && res.status < 500) return res;
+      const hit = await caches.match(e.request).catch(() => null);
+      if (!hit) return res ?? Response.error();
+      const headers = new Headers(hit.headers);
+      headers.set("X-Offline", "1");
+      return new Response(hit.body, { headers });
+    })());
     return;
   }
   // キャッシュがあればそれを返し、同時にネットワークから取り直してキャッシュを更新する

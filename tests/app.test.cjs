@@ -5,9 +5,11 @@ const fs = require("node:fs");
 
 function screen(fetch, extra = {}) {
   const app = {}, retry = {}, updated = {classList:{toggle(){}}};
+  const location = {hash:"#/stats"};
   const context = vm.createContext({
     ...extra,
-    fetch, AbortController, navigator:{}, location:{hash:"#/stats"},
+    fetch, AbortController, navigator:{}, location,
+    history:{replaceState(_state,_title,hash){location.hash=hash}},
     window:{addEventListener(){},scrollTo(){}},
     document:{getElementById:id=>({app,retry,updated})[id],querySelectorAll:()=>[],
       addEventListener(){},visibilityState:"visible"},
@@ -155,4 +157,92 @@ test("成績に的中重視と期待値重視の比較を出す",()=>{
     pred_pre:${JSON.stringify(d.pred_pre)},pred_live:${JSON.stringify(d.pred_live)},paired:${JSON.stringify(d.paired)},waku1:{races:1,hits:1,ret:150}}}}])`);
   assert.doesNotMatch(old,/NaN/);
   assert.doesNotMatch(old,/的中重視 vs/);
+});
+
+test("古いデータの詳細を直接開いても参考表示になり、リンクには日付が付く",()=>{
+  const {app,run}=screen();
+  run(DAY + 'TODAY.stale=true;TODAY.status="waiting";renderToday()');
+  assert.match(app.innerHTML,/#\/race\/2026-12-08\/7\/1/);
+  run('location.hash="#/race/2026-12-08/7/1";renderToday()');
+  assert.match(app.innerHTML,/前回取得したデータ.*参考表示/);
+  assert.match(app.innerHTML,/蒲郡 1R/);
+});
+
+test("旧リンクも日付を固定し、日をまたいで別レースに差し替えない",()=>{
+  const {app,run}=screen();
+  run(DAY + 'location.hash="#/race/7/1";renderToday()');
+  assert.equal(run("location.hash"),"#/race/2026-12-08/7/1");
+  run('TODAY.date="2026-12-09";renderToday()');
+  assert.match(app.innerHTML,/2026-12-08 のレースは、現在のデータでは表示できません/);
+  assert.doesNotMatch(app.innerHTML,/蒲郡 1R/);
+});
+
+test("サーバー側のstaleがfalseでも、日付が過ぎた保存データには警告",()=>{
+  const {app,run}=screen();
+  run(DAY + 'TODAY.stale=false;warning="保存済み";Date.now=()=>deadlineDate("2026-12-09","00:01");location.hash="#/race/2026-12-08/7/1";renderToday()');
+  assert.match(app.innerHTML,/前回取得したデータ.*参考表示/);
+  assert.match(app.innerHTML,/保存済み/);
+});
+
+test("自動更新中に更新を押しても既存の通信完了を待つ",async()=>{
+  let resolve, calls=0;
+  const {run}=screen(()=>{calls++;return new Promise(r=>{resolve=r})});
+  run('location.hash="#/";var B={};var existing=load()');
+  const done=run("reloadNow(B)");
+  await new Promise(r=>setImmediate(r));
+  assert.equal(run("B.disabled"),true);
+  assert.equal(calls,1);
+  resolve(json({date:"2026-12-09",venues:[]}));
+  await done;
+  assert.equal(run("B.disabled"),false);
+  assert.equal(calls,1);
+});
+
+test("一部の月だけ失敗したら部分集計を表示し、再試行で全月に戻る",async()=>{
+  let fail=true;
+  const {app,retry,run}=screen(async path=>{
+    if(path.endsWith("index.json"))return json({months:["2026-11","2026-12"]});
+    if(path.endsWith("2026-12.json")&&fail)return {ok:false,status:503};
+    return json({month:path.slice(-12,-5),days:{}});
+  });
+  await run("renderStats()");
+  assert.match(app.innerHTML,/未取得: 2026-12/);
+  assert.match(app.innerHTML,/部分集計/);
+  assert.match(app.innerHTML,/<h3>2026-11<\/h3>/);
+  assert.doesNotMatch(app.innerHTML,/通算/);
+  fail=false;
+  await retry.onclick();
+  assert.match(app.innerHTML,/通算/);
+  assert.match(app.innerHTML,/<h3>2026-12<\/h3>/);
+});
+
+test("Service Workerは回線断と503で保存済みJSONへフォールバックする",async()=>{
+  const handlers = {};
+  let status=503, saved=true, writes=0;
+  const origin="https://example.test";
+  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{
+    self:{addEventListener:(type,fn)=>{handlers[type]=fn}},location:{origin},
+    URL,Response,Headers,
+    fetch:async()=>{
+      if(status===0)throw new TypeError("offline");
+      return new Response('{"network":true}',{status});
+    },
+    caches:{
+      match:async()=>saved?new Response('{"saved":true}',{headers:{"Content-Type":"application/json"}}):undefined,
+      open:async()=>({put:async()=>{writes++}})
+    }
+  });
+  async function fetchData(){
+    let response;const pending=[];
+    handlers.fetch({request:{method:"GET",url:origin+"/data/today.json"},
+      respondWith:p=>{response=p},waitUntil:p=>pending.push(p)});
+    const res=await response;await Promise.all(pending);return res;
+  }
+  for(const s of [503,0]){
+    status=s;const res=await fetchData();assert.equal(res.headers.get("X-Offline"),"1");
+    assert.deepEqual(await res.json(),{saved:true});
+  }
+  status=404;assert.equal((await fetchData()).status,404);
+  status=503;saved=false;assert.equal((await fetchData()).status,503);
+  status=200;assert.equal((await fetchData()).status,200);assert.equal(writes,1);
 });
