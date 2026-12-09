@@ -61,11 +61,29 @@ def test_deploy_waits_for_artifact_and_retries_once():
 def test_next_run_is_chained_even_after_failure():
     w, _ = daily()
     nx = w["jobs"]["next"]
-    # update に依存しない（更新の失敗や、待つだけの回で update が飛ばされても次をつなぐ）
-    assert "needs" not in nx
+    # update が push した最新の today.json で次の時刻を決める。
+    # ただし更新の失敗や、待つだけの回で update が飛ばされても次をつなぐ（取り消しの時だけ止まる）
+    assert nx["needs"] == "update"
+    assert "!cancelled()" in nx["if"]
+    assert "always()" not in nx["if"]
     assert "refs/heads/main" in nx["if"]
     assert nx["permissions"]["actions"] == "write"
     assert nx["timeout-minutes"] * 60 > 5 * 3600            # 夜の待ち（最大5時間）が入る
     assert "boatrace.chain" in step(nx, "boatrace.chain")["run"]
     run = step(nx, "dispatches")["run"]
     assert "daily.yml/dispatches" in run and "inputs[wait_only]" in run
+
+
+def test_retrain_cache_is_kept_alive():
+    """retrain.yml が戻す places-v1-a/b/c を、7日で消える前に定期的に戻しておく"""
+    k = yaml.safe_load((ROOT / ".github" / "workflows" / "cache-keepalive.yml").read_text())
+    r = yaml.safe_load((ROOT / ".github" / "workflows" / "retrain.yml").read_text())
+    assert "schedule" in k[True]
+    restore = lambda w: {s["with"]["restore-keys"] for j in w["jobs"].values() for s in j["steps"]
+                         if s.get("uses", "").startswith("actions/cache/restore")
+                         and s["with"]["restore-keys"].startswith("places-v1-")}
+    assert restore(r) and restore(k) == restore(r)
+    for j in k["jobs"].values():
+        for s in j["steps"]:
+            if s.get("uses", "").startswith("actions/cache/restore"):
+                assert s["with"]["fail-on-cache-miss"] is True

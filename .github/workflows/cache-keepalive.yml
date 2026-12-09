@@ -1,0 +1,44 @@
+name: Keep retrain cache alive
+# 再学習（retrain.yml）は過去3年分のLZHを Actions のキャッシュ places-v1-a/b/c から戻す。
+# GitHub のキャッシュは 7日間使われないと消え、容量（10GB）を超えた時も最後に使われたのが
+# 古いものから消える。daily は毎回 fetch-cache を保存するので、たまにしか使わない places-v1-*
+# が先に消されうる。消えると公式サイトから3年分を取り直すことになるので、2日おきに戻して
+# 「使った」ことにしておく。
+# 戻せなかったら失敗にする（通知で気づけるように）。その時は Actions → Caches で
+# places-v1-* が残っているか、main から読めるブランチで作られたかを確かめ、無ければ
+# places.yml を main で手動実行して作り直す。
+on:
+  schedule:
+    - cron: "17 18 */2 * *"   # 日本時間 3:17（daily の休止中）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-a-restore
+          restore-keys: places-v1-a-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-b-restore
+          restore-keys: places-v1-b-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-c-restore
+          restore-keys: places-v1-c-
+          fail-on-cache-miss: true
+      - name: 戻せた件数
+        run: |
+          echo "LZH: $(find cache/raw -name '*.lzh' | wc -l) files"
+          test "$(find cache/raw -name '*.lzh' | wc -l)" -gt 0
