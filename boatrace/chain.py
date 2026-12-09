@@ -4,25 +4,32 @@ GitHub の定期実行（schedule）は間引かれることがあり、2026-12-
 動かなかった。そこで各回の最後に次の回を自分で起動して、実行どうしでつなぐ。
 定期実行は、つながりが切れた時に再開させる保険として残す。
 
-- 更新の時刻は従来の定期実行と同じ、日本時間 6:05〜23:35 の毎時5分・35分
-- 1回のジョブは最長6時間なので、夜（23:35〜翌6:05）は「待つだけの回」を1回はさんでつなぐ
+- 基本の更新時刻は従来の定期実行と同じ、日本時間 6:05〜23:35 の毎時5分・35分
+- 当日の番組表（today.json）があり、締切が近いレースがある時間帯は毎時20分・50分も加えて
+  15分間隔にし、展示終了〜締切の短い間（約15〜20分）を取りこぼしにくくする
+- 23:20 以降に締切がある最終盤のレースで結果未取得のものがあれば 23:50 に1回だけ結果を取りに行く
+- 1回のジョブは最長6時間なので、夜（最終更新〜翌6:05）は「待つだけの回」を1回はさんでつなぐ
 
   python -m boatrace.chain   →  sleep=<待つ秒数> と wait_only=<true|false> を1行ずつ出す
                                 （GitHub Actions の $GITHUB_OUTPUT にそのまま追記する形）
 """
 import datetime as dt
+import json
 
-from .config import JST
+from .config import DATA, JST
 
 FIRST = dt.time(6, 5)                 # その日の最初の更新
-LAST = dt.time(23, 35)                # その日の最後の更新
-MINUTES = (5, 35)                     # 毎時この分に更新
+LAST = dt.time(23, 35)                # 基本の最後の更新
+LATE_RESULT = dt.time(23, 50)         # ミッドナイト最終盤の結果回収用
+MINUTES = (5, 35)                     # 基本の更新分（毎時）
+EXTRA_MINUTES = (20, 50)              # 締切が近いレースがある時間帯に足す更新分
+ACTIVE_BEFORE = dt.timedelta(minutes=35)  # この時間内に締切が来るレースがあれば15分間隔にする
 MARGIN = dt.timedelta(minutes=1)      # これより近い時刻は間に合わないので次に回す
 MAX_WAIT = dt.timedelta(hours=5)      # 1回で待つ上限（ジョブの上限6時間より短く）
 
 
 def slots(day: dt.date):
-    """その日の更新時刻（日本時間）"""
+    """その日の基本の更新時刻（日本時間・30分おき）"""
     for h in range(FIRST.hour, LAST.hour + 1):
         for m in MINUTES:
             t = dt.time(h, m)
@@ -30,27 +37,80 @@ def slots(day: dt.date):
                 yield dt.datetime.combine(day, t, JST)
 
 
-def next_slot(now: dt.datetime) -> dt.datetime:
+def _races_of(day: dt.date, today: dict | None) -> list[tuple[dt.datetime, bool]]:
+    """当日（status=ok・staleでない）の (締切日時, 結果取得済みか) 一覧"""
+    if not isinstance(today, dict) or today.get("status") != "ok" or today.get("stale"):
+        return []
+    if today.get("date") != day.isoformat():
+        return []
+    out = []
+    for v in today.get("venues") or []:
+        for r in v.get("races") or []:
+            hhmm = r.get("deadline")
+            if not hhmm or ":" not in hhmm:
+                continue
+            try:
+                h, m = map(int, hhmm.split(":"))
+            except ValueError:
+                continue
+            dl = dt.datetime.combine(day, dt.time(h % 24, m), JST) + dt.timedelta(days=h // 24)
+            out.append((dl, r.get("result") is not None))
+    return out
+
+
+def schedule_slots(day: dt.date, today: dict | None = None) -> list[dt.datetime]:
+    """その日の更新時刻一覧。締切が近い時間帯だけ15分おきに増やす"""
+    out = set(slots(day))
+    races = _races_of(day, today)
+    if races:
+        for h in range(FIRST.hour, 24):
+            for m in EXTRA_MINUTES:
+                t = dt.time(h, m)
+                if t < FIRST or t > LATE_RESULT:
+                    continue
+                s = dt.datetime.combine(day, t, JST)
+                if t <= LAST and any(dt.timedelta(0) < dl - s <= ACTIVE_BEFORE for dl, _ in races):
+                    out.add(s)
+                elif t == LATE_RESULT and (
+                    any(dt.timedelta(0) < dl - s <= ACTIVE_BEFORE for dl, _ in races)
+                    or any(not done and dt.datetime.combine(day, dt.time(23, 20), JST) < dl <= s
+                           for dl, done in races)
+                ):
+                    out.add(s)
+    return sorted(out)
+
+
+def next_slot(now: dt.datetime, today: dict | None = None) -> dt.datetime:
     now = now.astimezone(JST)
     for day in (now.date(), now.date() + dt.timedelta(days=1)):
-        for s in slots(day):
+        for s in schedule_slots(day, today):
             if s >= now + MARGIN:
                 return s
     raise AssertionError("翌日には必ず更新時刻がある")
 
 
-def plan(now: dt.datetime) -> tuple[int, bool]:
+def plan(now: dt.datetime, today: dict | None = None) -> tuple[int, bool]:
     """(待つ秒数, 次に起動する回が「待つだけの回」か)。
     次の更新時刻まで MAX_WAIT より長い（夜）なら、MAX_WAIT だけ待って「待つだけの回」を起動し、
     その回がまた残りを待って更新の回を起動する。"""
-    wait = next_slot(now) - now
+    wait = next_slot(now, today) - now
     if wait > MAX_WAIT:
         return int(MAX_WAIT.total_seconds()), True
     return max(0, int(wait.total_seconds())), False
 
 
+def _load_today() -> dict | None:
+    p = DATA / "today.json"
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return None
+
+
 def main():
-    sleep, wait_only = plan(dt.datetime.now(JST))
+    sleep, wait_only = plan(dt.datetime.now(JST), _load_today())
     print(f"sleep={sleep}")
     print(f"wait_only={'true' if wait_only else 'false'}")
 

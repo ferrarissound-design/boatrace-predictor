@@ -261,3 +261,25 @@ def test_settle_value_excluded_for_held_race(env):
     daily.run(at("07:00", "2026-12-07"))
     d = json.loads((env.data / "history" / "2026-12.json").read_text())["days"][DATE]
     assert d["pred_value"]["races"] == 0 and d["paired_value"]["races"] == 0
+
+
+def test_live_attaches_odds_to_hit_picks_and_settles_vp_details(env):
+    daily.run(at("07:00"))
+    env.before[(4, 1)] = before()
+    env.odds[(4, 1)] = odds_table()
+    env.before[(4, 2)] = before()
+    env.odds[(4, 2)] = odds_table(rate=0.1)  # 全券種見送り
+    daily.run(at("09:55"))
+    r1 = races_of(env.today())[0]
+    # 的中重視の買い目にもその時点のオッズが添えられる
+    assert all("odds" in x for x in r1["picks"]["trifecta"])
+    # 翌日に移って照合すると、取得リードタイム（odds_min）と買い目ごとの詳細（vp）が残る
+    env.b_text = None
+    env.k_text = "K"
+    daily.run(at("07:00", "2026-12-07"))
+    d = json.loads((env.data / "history" / "2026-12.json").read_text())["days"][DATE]
+    by_r = {x["r"]: x for x in d["list"]}
+    assert by_r[1]["odds_min"] == 5.0        # 10:00 締切に対し 09:55 取得
+    assert by_r[1]["vp"]["win"][0][4] == 150 and by_r[1]["vp"]["win"][0][5] == 1
+    assert by_r[2]["vp"] == {}               # オッズ取得済みで全見送りは空辞書
+    assert "vp" not in by_r[3]               # オッズ未取得のレースには付かない
