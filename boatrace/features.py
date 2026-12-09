@@ -19,6 +19,7 @@ import pandas as pd
 LABELS = {
     "c2": "2コース", "c3": "3コース", "c4": "4コース", "c5": "5コース", "c6": "6コース",
     "vc": "この場のこのコースの1着率", "nat_win": "全国勝率", "loc_win": "当地勝率",
+    "nat_2r": "全国2連率", "loc_2r": "当地2連率",
     "loc_missing": "当地の実績なし", "A1": "A1級", "A2": "A2級", "B2": "B2級",
     "avg_st": "平均ST（速いほど＋）", "st_missing": "ST実績なし", "motor_2r": "モーター2連率",
     "boat_2r": "ボート2連率", "weight": "体重", "age": "年齢",
@@ -31,9 +32,11 @@ BASE = ["c2", "c3", "c4", "c5", "c6", "vc", "nat_win", "loc_win", "loc_missing",
         "A1", "A2", "B2", "avg_st", "st_missing", "motor_2r", "boat_2r", "weight", "age"]
 LIVE_EXTRA = ["wind_c1", "wind_out", "wave_c1", "ex_diff", "ex_best"]
 FORM = ["form", "form_missing", "setsu_pts", "setsu_n", "setsu_missing"]
+PLACE_EXTRA = ["nat_2r", "loc_2r"]
 # 調子の特徴量を入れる前の構成（compare_features の基準、旧 model.json と同じ）
 FEATURES_BASE = {"pre": BASE, "live": BASE + LIVE_EXTRA}
 FEATURES = {"pre": BASE + FORM, "live": BASE + LIVE_EXTRA + FORM}
+PLACE_FEATURES = {k: v + PLACE_EXTRA for k, v in FEATURES.items()}
 
 POINTS = {1: 10.0, 2: 8.0, 3: 6.0, 4: 4.0, 5: 2.0, 6: 1.0}   # 一般戦の着順点
 FORM_ALPHA = 0.2   # 直近の調子の指数移動平均の係数
@@ -197,4 +200,10 @@ def raw_features(df: pd.DataFrame, kind: str, vc: dict, st_mean: float,
         X["setsu_missing"] = sp.isna().astype(float)
         X["setsu_pts"] = sp.fillna(fm).astype(float)
         X["setsu_n"] = sn.fillna(0.0).astype(float)
+    if any(f in PLACE_EXTRA for f in feats):
+        nan = pd.Series(np.nan, index=df.index)
+        n2 = (pd.to_numeric(df["nat_2r"], errors="coerce") if "nat_2r" in df else nan).fillna(0.0)
+        l2 = (pd.to_numeric(df["loc_2r"], errors="coerce") if "loc_2r" in df else nan).fillna(0.0)
+        X["nat_2r"] = n2.astype(float)
+        X["loc_2r"] = np.where(miss, X["nat_2r"], l2).astype(float)
     return X[feats]
