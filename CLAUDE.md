@@ -70,3 +70,9 @@
 - 2026-12-09 不具合の見直し
   - daily.yml の next ジョブを update の後に動かす（needs: update、if: !cancelled()）。並行だと chain.py が1回前の today.json で次の時刻を決めていた。更新の失敗や wait_only の回でもつながり、手で取り消した時だけ止まるのは従来どおり
   - .github/workflows/cache-keepalive.yml：places-v1-a/b/c を2日おきに戻して、7日未使用での削除と容量超過時の削除（古い順）を避ける。戻せなければ失敗（retrain.yml が使えなくなる前の警告）。places-v1-* が main から読めるか（作ったブランチ）は未確認
+- 2026-12-09 着順別モデル（places）v2
+  - 3着の段階に (1着艇, 2着艇) ごとの補正 pair_bias（6×6×6、L2=5.0）を追加し、足し算では表せない並びの効果を学習する（places.PAIR_L2）
+  - 2着・3着の特徴量に全国2連率・当地2連率（nat_2r/loc_2r、当地なしは全国で代用）を追加（features.PLACE_FEATURES）。1着モデルの特徴量は変更なし
+  - places_model.json に直前用 live（展示タイム・展示ST・進入などを含む2着・3着モデル）を追加。進入の扱い（枠なり/実際）は compare_places の対数損失が低い方を採用。live が無い旧ファイルでは従来どおり pre を使う
+  - 再学習は racer_form の as_of が戻る時も失敗させ、キャッチアップが短い時は前の racer_form.json を残す
+  - 実データでの比較結果は再学習ワークフローの places_report.json と docs/VALIDATION.md に記録

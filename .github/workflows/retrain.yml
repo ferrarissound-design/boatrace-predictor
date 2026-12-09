@@ -68,11 +68,12 @@ jobs:
           test "$(wc -l < work/missing_days.csv)" -le 1
           python scripts/retrain_check.py setsu | tee -a "$GITHUB_STEP_SUMMARY"
           cp site/data/racer_st.json work/racer_st_before.json
+          cp site/data/racer_form.json work/racer_form_before.json
       - name: 1着モデル（検証のあと全期間で学習）
         run: |
           python -m boatrace.train --valid-from 2025-12-05 --save-model | tee work/train_log.txt
-          python scripts/retrain_check.py catch-up work/racer_st_before.json | tee -a "$GITHUB_STEP_SUMMARY"
-          python scripts/retrain_check.py as-of work/racer_st_before.json
+          python scripts/retrain_check.py catch-up work/racer_st_before.json work/racer_form_before.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python scripts/retrain_check.py as-of work/racer_st_before.json work/racer_form_before.json
           cp work/validation.json docs/validation.json
       - name: 着順別モデル（比較のあと全期間で学習）
         run: |
@@ -92,7 +93,7 @@ jobs:
           git add site/data/model.json site/data/places_model.json site/data/racer_st.json \
                   site/data/racer_form.json docs/validation.json docs/places_report.json
           git diff --cached --quiet && exit 0
-          git commit -m "直近の調子・今節の調子を入れて1着モデルと着順別モデルを再学習"
+          git commit -m "着順別モデル（3艇展開補正・直前対応）と1着モデルを再学習"
           for i in 1 2 3; do
             git pull --rebase origin "$GITHUB_REF_NAME"
             if git push origin "HEAD:$GITHUB_REF_NAME"; then exit 0; fi
