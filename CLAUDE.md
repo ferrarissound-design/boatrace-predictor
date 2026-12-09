@@ -75,4 +75,4 @@
   - 2着・3着の特徴量に全国2連率・当地2連率（nat_2r/loc_2r、当地なしは全国で代用）を追加（features.PLACE_FEATURES）。1着モデルの特徴量は変更なし
   - places_model.json に直前用 live（展示タイム・展示ST・進入などを含む2着・3着モデル）を追加。進入の扱い（枠なり/実際）は compare_places の対数損失が低い方を採用。live が無い旧ファイルでは従来どおり pre を使う
   - 再学習は racer_form の as_of が戻る時も失敗させ、キャッチアップが短い時は前の racer_form.json を残す
-  - 実データでの比較結果は再学習ワークフローの places_report.json と docs/VALIDATION.md に記録
+  - 実データでの検証（56,157レース、docs/places_report.json・docs/VALIDATION.md）：朝は旧v1比 38.43%→38.56%（+0.14pt、回収 77.82%→78.22%、log loss 3.8142→3.8114）、直前は旧本番比 38.57%→39.11%（+0.54pt [+0.36, +0.71]、回収 78.16%→79.34%、log loss 3.8039→3.7931）。live_course=waku が自動採用され本番反映済み
