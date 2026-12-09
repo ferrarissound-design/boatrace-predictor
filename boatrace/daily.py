@@ -34,7 +34,8 @@ from .predict import Predictor
 SCHEMA = 2
 BETS = ("win", "place", "exacta", "quinella", "trifecta")
 LIVE_BEFORE = dt.timedelta(minutes=40)   # 締切の何分前から直前情報を見に行くか
-KEEP_DAYS = 3                            # Actions 上で取得キャッシュを残す日数
+KEEP_DAYS = 3                            # Actions 上で直前HTMLキャッシュを残す日数
+RAW_KEEP_DAYS = 400                      # Actions 上で再学習用のLZHキャッシュを残す日数（約48MB/年）
 WAIT_ERROR_AFTER = dt.time(8, 0)         # この時刻を過ぎても番組表が無ければ失敗扱い
 # 「開催なし」と判定してよい時刻。どの場も最初の締切は8時台なので、10時を過ぎても
 # 番組表が無く、公式の払戻金一覧にも開催場が1つも無ければ開催なしとみなす。
@@ -43,7 +44,7 @@ NO_RACES_AFTER = dt.time(10, 0)
 HOLD_MSG = "選手交代を検知しました。最新情報を取得できないため、予想を一時停止しています。"
 BOAT_KEYS = ("waku", "toban", "name", "age", "branch", "weight", "cls", "nat_win", "nat_2r",
              "loc_win", "loc_2r", "motor_no", "motor_2r", "boat_no", "boat_2r",
-             "setsu_pts", "setsu_n")   # 今節の調子（番組表の今節成績。交代時は出走表）
+             "setsu_codes", "setsu_pts", "setsu_n")   # 今節の調子（番組表の今節成績。交代時は出走表）
 # 予想に必要で、出走表から取れないと交代後の予想を出せない項目
 SUB_REQUIRED = ("toban", "cls", "nat_win", "loc_win", "motor_2r", "boat_2r")
 
@@ -142,6 +143,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
                  if e["jcd"] == r["jcd"] and e["rno"] == r["rno"]]
         res = pred.race(boats, r["jcd"], "pre")
         for b in boats:
+            b["avg_st"] = round(float(pred.st[b["toban"]]), 3) if b.get("toban") in pred.st else None
             b["p"] = res["p"][b["waku"] - 1]
             b["reasons"] = res["reasons"].get(b["waku"], [])
         v = by_v.setdefault(r["jcd"], dict(
@@ -176,113 +178,131 @@ def _show_pre(r: dict):
 VALUE_KEYS = ("value_picks", "odds_at", "odds_updated")
 
 
-def live_value(T: dict, v: dict, r: dict, res: dict, pred: Predictor, dl: dt.datetime) -> dict | None:
-    """直前オッズを取り、期待値重視の買い目を作る。使えるオッズが無ければ None"""
+def _attach_odds(picks: dict, od: dict):
+    """直前オッズが取れた時、的中重視の買い目にもその時点のオッズを添える（トリガミ判定用）"""
+    for bt, items in picks.items():
+        tbl = od.get(bt) or {}
+        for x in items:
+            o = tbl.get(x["combo"])
+            if o is not None:
+                x["odds"] = o
+
+
+def live_value(T: dict, v: dict, r: dict, res: dict, pred: Predictor, dl: dt.datetime) -> tuple[dict | None, dict | None]:
+    """直前オッズを取り、期待値重視の買い目を作る。戻り値: (保存項目, オッズ表)。使えなければ (None, None)"""
     global _odds_fail
     if _odds_fail >= ODDS_FAIL_LIMIT:
-        return None
+        return None, None
     try:
         od = live.odds(T["date"], v["jcd"], r["rno"])
     except live.OddsClosed:
-        return None
+        return None, None
     except Exception as e:
         _odds_fail += 1
         warnings.append(f"オッズ {v['name']}{r['rno']}R: {e}（直前予想は続行）"
                         + ("。この実行の残りのオッズ取得をやめる" if _odds_fail >= ODDS_FAIL_LIMIT else ""))
-        return None
+        return None, None
     at = clock()
     if at >= dl:  # 取れたのが締切後なら使わない
-        return None
-    return dict(value_picks=pred.value(res, od), odds_at=iso(at), odds_updated=od["updated"])
+        return None, None
+    return dict(value_picks=pred.value(res, od), odds_at=iso(at), odds_updated=od["updated"]), od
 
 
 def refresh_live(T: dict, pred: Predictor):
-    for v in T["venues"]:
-        for r in v["races"]:
-            dl = deadline_of(T["date"], r["deadline"])
-            if not (dl - LIVE_BEFORE <= clock() < dl):
-                continue
+    # 締切が近い順に処理する（場コード順だと、前の場の取得中に後ろの場が締切をまたぎうる）
+    targets = sorted(
+        ((deadline_of(T["date"], r["deadline"]), v["jcd"], r["rno"], v, r)
+         for v in T["venues"] for r in v["races"]),
+        key=lambda x: x[:3],
+    )
+    for dl, _, _, v, r in targets:
+        if not (dl - LIVE_BEFORE <= clock() < dl):
+            continue
+        try:
+            info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
+        except Exception as e:
+            errors.append(f"直前情報 {v['name']}{r['rno']}R: {e}")
+            continue
+        fetched = clock()
+        if fetched >= dl:  # 取れたのが締切後なら使わない
+            continue
+        if not info["ready"]:
+            continue
+        boats = copy.deepcopy(r["boats"])
+        by_w = {b["waku"]: b for b in boats}
+        subs = [w for w, bi in info["boats"].items()
+                if w in by_w and bi.get("toban") and bi["toban"] != by_w[w]["toban"]]
+        if subs:
             try:
-                info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
-            except Exception as e:
-                errors.append(f"直前情報 {v['name']}{r['rno']}R: {e}")
-                continue
-            fetched = clock()
-            if fetched >= dl:  # 取れたのが締切後なら使わない
-                continue
-            if not info["ready"]:
-                continue
-            boats = copy.deepcopy(r["boats"])
-            by_w = {b["waku"]: b for b in boats}
-            subs = [w for w, bi in info["boats"].items()
-                    if w in by_w and bi.get("toban") and bi["toban"] != by_w[w]["toban"]]
-            if subs:
-                try:
-                    card = live.racelist(T["date"], v["jcd"], r["rno"])
-                    fetched = clock()
-                    if fetched >= dl:
-                        continue
-                    for w in subs:
-                        nb = card.get(w)
-                        if nb is None or nb["toban"] != info["boats"][w]["toban"]:
-                            raise ValueError(f"枠{w}の交代後の選手が出走表に無い")
-                        missing = [k for k in SUB_REQUIRED if nb.get(k) is None]
-                        if missing:
-                            raise ValueError(f"枠{w}の交代後の選手の項目が無い: {missing}")
-                except Exception as e:
-                    if clock() >= dl:
-                        continue
-                    warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の情報を取得できず保留: {e}")
-                    r.update(hold=dict(reason=HOLD_MSG, at=iso(fetched), detail=str(e)),
-                             live=False, live_at=None, pred_live=None,
-                             **{k: None for k in VALUE_KEYS})
-                    _show_pre(r)
+                card = live.racelist(T["date"], v["jcd"], r["rno"])
+                fetched = clock()
+                if fetched >= dl:
                     continue
                 for w in subs:
-                    b = by_w[w]
-                    b["sub"] = dict(from_toban=b["toban"], from_name=b["name"])
-                    b.update({k: card[w].get(k) for k in BOAT_KEYS})
-                    b["reasons"] = []
-                # モーター・ボートの割り当ても出走表の最新に合わせる
-                for w, b in by_w.items():
-                    if w in card:
-                        for k in ("motor_no", "motor_2r", "boat_no", "boat_2r"):
-                            b[k] = card[w][k]
-                warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の選手で予想")
-            used = {}
-            racing = []
-            for b in boats:
-                bi = info["boats"].get(b["waku"], {})
-                b["exhibition"] = bi.get("exhibition")
-                b["course"] = bi.get("course")
-                b["tilt"] = bi.get("tilt")
-                b["scratched"] = bool(bi.get("scratched"))
-                used[b["waku"]] = dict(toban=bi.get("toban"), exhibition=b["exhibition"],
-                                       course=b["course"], tilt=b["tilt"], ex_st=bi.get("ex_st"),
-                                       scratched=b["scratched"])
-                if not b["scratched"]:
-                    racing.append(b)
-            try:
-                res = pred.race(racing, v["jcd"], "live", weather=info["weather"])
+                    nb = card.get(w)
+                    if nb is None or nb["toban"] != info["boats"][w]["toban"]:
+                        raise ValueError(f"枠{w}の交代後の選手が出走表に無い")
+                    missing = [k for k in SUB_REQUIRED if nb.get(k) is None]
+                    if missing:
+                        raise ValueError(f"枠{w}の交代後の選手の項目が無い: {missing}")
             except Exception as e:
-                errors.append(f"直前予想 {v['name']}{r['rno']}R: {e}")
+                if clock() >= dl:
+                    continue
+                warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の情報を取得できず保留: {e}")
+                r.update(hold=dict(reason=HOLD_MSG, at=iso(fetched), detail=str(e)),
+                         live=False, live_at=None, pred_live=None,
+                         **{k: None for k in VALUE_KEYS})
+                _show_pre(r)
                 continue
-            if clock() >= dl:
-                continue
-            val = live_value(T, v, r, res, pred, dl)
-            if val is None:
-                # 今回オッズを使えなかった時は、前回（締切前）に作った期待値の買い目を残す
-                prev = r.get("pred_live") or {}
-                val = {k: prev.get(k) for k in VALUE_KEYS}
-            for b in boats:
-                b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
-                b["reasons"] = res["reasons"].get(b["waku"], [])
-            r["boats"] = boats
-            r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
-                     hold=None,
-                     pred_live=dict(at=iso(fetched), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
-                                    exhibition=used, weather=info["weather"], **val),
-                     **val)
+            for w in subs:
+                b = by_w[w]
+                b["sub"] = dict(from_toban=b["toban"], from_name=b["name"])
+                b.update({k: card[w].get(k) for k in BOAT_KEYS})
+                b["avg_st"] = round(float(pred.st[b["toban"]]), 3) if b.get("toban") in pred.st else None
+                b["reasons"] = []
+            # モーター・ボートの割り当ても出走表の最新に合わせる
+            for w, b in by_w.items():
+                if w in card:
+                    for k in ("motor_no", "motor_2r", "boat_no", "boat_2r"):
+                        b[k] = card[w][k]
+            warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の選手で予想")
+        used = {}
+        racing = []
+        for b in boats:
+            bi = info["boats"].get(b["waku"], {})
+            b["exhibition"] = bi.get("exhibition")
+            b["course"] = bi.get("course")
+            b["tilt"] = bi.get("tilt")
+            b["ex_st"] = bi.get("ex_st")
+            b["scratched"] = bool(bi.get("scratched"))
+            used[b["waku"]] = dict(toban=bi.get("toban"), exhibition=b["exhibition"],
+                                   course=b["course"], tilt=b["tilt"], ex_st=b["ex_st"],
+                                   scratched=b["scratched"])
+            if not b["scratched"]:
+                racing.append(b)
+        try:
+            res = pred.race(racing, v["jcd"], "live", weather=info["weather"])
+        except Exception as e:
+            errors.append(f"直前予想 {v['name']}{r['rno']}R: {e}")
+            continue
+        if clock() >= dl:
+            continue
+        val, od = live_value(T, v, r, res, pred, dl)
+        if od is not None:
+            _attach_odds(res["picks"], od)
+        if val is None:
+            # 今回オッズを使えなかった時は、前回（締切前）に作った期待値の買い目を残す
+            prev = r.get("pred_live") or {}
+            val = {k: prev.get(k) for k in VALUE_KEYS}
+        for b in boats:
+            b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
+            b["reasons"] = res["reasons"].get(b["waku"], [])
+        r["boats"] = boats
+        r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
+                 hold=None,
+                 pred_live=dict(at=iso(fetched), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
+                                exhibition=used, weather=info["weather"], **val),
+                 **val)
 
 
 # ------------------------------------------------------------- 当日の結果
@@ -332,7 +352,7 @@ def _combos(picks: dict | None):
 
 
 def compact(T: dict) -> dict:
-    """照合待ちとして残す最小限（朝・直前それぞれの買い目、保留かどうか）"""
+    """照合待ちとして残す最小限（朝・直前それぞれの買い目、期待値の詳細、保留かどうか）"""
     races = []
     for v in T["venues"]:
         for r in v["races"]:
@@ -341,12 +361,17 @@ def compact(T: dict) -> dict:
                 lv = r["pred_live"]["picks"] if r.get("pred_live") else None
             else:  # 旧形式: 直前予想で上書きされていて、朝の予想は残っていない
                 pre, lv = (None, r["picks"]) if r["live"] else (r["picks"], None)
-            races.append(dict(jcd=v["jcd"], rno=r["rno"], hold=bool(r.get("hold")),
-                              pre=_combos(pre), live=_combos(lv), value=_combos(_value_of(r)),
+            vp = _value_of(r)
+            plv = r.get("pred_live") or {}
+            races.append(dict(jcd=v["jcd"], rno=r["rno"], deadline=r.get("deadline"),
+                              hold=bool(r.get("hold")),
+                              pre=_combos(pre), live=_combos(lv), value=_combos(vp),
+                              value_picks=vp,
+                              odds_at=plv.get("odds_at"), odds_updated=plv.get("odds_updated"),
                               places_pre=(r.get("pred_pre") or {}).get("places_model"),
-                              places_live=(r.get("pred_live") or {}).get("places_model"),
+                              places_live=plv.get("places_model"),
                               pre_at=(r.get("pred_pre") or {}).get("at"),
-                              live_at=(r.get("pred_live") or {}).get("at"),
+                              live_at=plv.get("at"),
                               model=(r.get("pred_pre") or {}).get("model")))
     return dict(schema=SCHEMA, date=T["date"], races=races)
 
@@ -409,10 +434,11 @@ def settle_day(P: dict) -> bool:
         else:  # 旧形式
             pre, lv = (None, r["picks"]) if r.get("live") else (r["picks"], None)
         vl = r.get("value")
+        vdetail = r.get("value_picks")
         if r.get("hold"):
-            lv = vl = None  # 保留したレースは直前予想の集計に入れない
+            lv = vl = vdetail = None  # 保留したレースは直前予想の集計に入れない
         if lv is None:
-            vl = None
+            vl = vdetail = None
         if pre is None and lv is None:
             continue
         ref = refund.get(k, set())
@@ -443,6 +469,22 @@ def settle_day(P: dict) -> bool:
             day["paired_value"]["races"] += 1
             _add(day["paired_value"]["live"], lv, pay[k], ref)
             _add(day["paired_value"]["value"], vl, pay[k], ref)
+            if r.get("deadline") and r.get("odds_at"):
+                try:
+                    dl_dt = deadline_of(P["date"], r["deadline"])
+                    oa_dt = dt.datetime.fromisoformat(r["odds_at"])
+                    rec["odds_min"] = round((dl_dt - oa_dt).total_seconds() / 60, 1)
+                except ValueError:
+                    pass
+            if isinstance(vdetail, dict):
+                # 期待値閾値の事後検証用に [組番, 予測確率, 取得オッズ, 期待値, 払戻, 的中] を残す（全見送りは {}）
+                rec["vp"] = {
+                    bt: [[x["combo"], x["p"], x["odds"], x["ev"],
+                          settle(bt, x["combo"], pay[k], ref),
+                          int(settle(bt, x["combo"], pay[k], set()) > 0)]
+                         for x in (vdetail.get(bt) or [])]
+                    for bt in BETS if vdetail.get(bt)
+                }
         if pre and lv:
             day["paired"]["races"] += 1
             _add(day["paired"]["pre"], pre, pay[k], ref)
@@ -467,11 +509,18 @@ def settle_day(P: dict) -> bool:
     return True
 
 
-def backfill_setsu(T: dict):
-    """今節成績の項目が入る前に作った today.json（モデル更新の当日）に、番組表から今節成績を足す。
+def backfill_setsu(T: dict, pred: Predictor | None = None):
+    """今節成績や平均STの項目が入る前に作った today.json に、番組表と Predictor から補完する。
     番組表は取得済み（キャッシュ）のものを読む"""
     races = [(v, r) for v in T["venues"] for r in v["races"]]
-    if not races or all("setsu_n" in b for _, r in races for b in r["boats"]):
+    if not races:
+        return
+    if pred is not None:
+        for _, r in races:
+            for b in r["boats"]:
+                if "avg_st" not in b:
+                    b["avg_st"] = round(float(pred.st[b["toban"]]), 3) if b.get("toban") in pred.st else None
+    if all("setsu_n" in b and "setsu_codes" in b for _, r in races for b in r["boats"]):
         return
     try:
         _, entries = parse_b(read_text("B", dt.date.fromisoformat(T["date"])), T["date"])
@@ -482,8 +531,12 @@ def backfill_setsu(T: dict):
     for v, r in races:
         for b in r["boats"]:
             e = by.get((v["jcd"], r["rno"], b["waku"], b["toban"]))
-            if "setsu_n" not in b and e is not None:
+            if e is None:
+                continue
+            if "setsu_n" not in b:
                 b["setsu_pts"], b["setsu_n"] = e.get("setsu_pts"), e.get("setsu_n")
+            if "setsu_codes" not in b:
+                b["setsu_codes"] = e.get("setsu_codes")
 
 
 def check(T: dict):
@@ -500,17 +553,18 @@ def check(T: dict):
 
 
 def prune_cache(today: dt.date):
-    """古い取得キャッシュを消す（同じ日のうちは二度取りしない、という目的には数日分で足りる）"""
-    limit = today - dt.timedelta(days=KEEP_DAYS)
+    """古い取得キャッシュを消す。直前情報HTMLは数日分、再学習にも使うLZHは約1年分を残す"""
+    live_limit = today - dt.timedelta(days=KEEP_DAYS)
     for d in (CACHE / "live").glob("????????"):
-        if d.name < limit.strftime("%Y%m%d"):
+        if d.name < live_limit.strftime("%Y%m%d"):
             shutil.rmtree(d, ignore_errors=True)
+    raw_limit = today - dt.timedelta(days=RAW_KEEP_DAYS)
     for f in (CACHE / "raw").glob("*/*/*.lzh"):
         try:
             fd = dt.datetime.strptime(f.stem[1:], "%y%m%d").date()
         except ValueError:
             continue
-        if fd < limit:
+        if fd < raw_limit:
             f.unlink()
 
 
@@ -560,7 +614,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
         # 4, 5. 当日の直前予想と結果
         if T["date"] == target and status_of(T) == OK:
             pred = Predictor()  # 平均STが更新されたかもしれないので読み直す
-            backfill_setsu(T)
+            backfill_setsu(T, pred)
             refresh_live(T, pred)
             refresh_results(T)
             check(T)

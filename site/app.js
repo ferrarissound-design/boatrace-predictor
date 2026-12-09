@@ -41,9 +41,14 @@ function loadMode() {
   catch { return "hit"; }
 }
 let MODE = loadMode();
+let FILTER = "all";
 function setMode(m) {
   MODE = m === "value" ? "value" : "hit";
   try { if (typeof localStorage !== "undefined") localStorage.setItem(MODE_KEY, MODE); } catch { /* 保存できなくても切り替えはする */ }
+  renderToday();
+}
+function setFilter(f) {
+  FILTER = ["open", "live", "pick"].includes(f) ? f : "all";
   renderToday();
 }
 function modeSwitch() {
@@ -56,7 +61,22 @@ const isSteady = (r) => !r.hold && topP(r) >= STEADY_P;
 const valueOf = (r) => (r.hold ? null : r.value_picks ?? null);
 const valueList = (vp) => Object.keys(BET_NAMES).flatMap((k) => (vp[k] || []).map((x) => ({ ...x, bt: k })));
 const bestValue = (vp) => valueList(vp).reduce((m, x) => (!m || x.ev > m.ev ? x : m), null);
+const hasPick = (r) => (MODE === "value" ? !!bestValue(valueOf(r) || {}) : isSteady(r));
+const matchFilter = (r, done) => (
+  FILTER === "open" ? !done :
+  FILTER === "live" ? (!!r.live && !r.hold) :
+  FILTER === "pick" ? hasPick(r) : true
+);
+function filterBar(all, now) {
+  const nOpen = all.filter((x) => x.t > now).length;
+  const nLive = all.filter((x) => x.r.live && !x.r.hold).length;
+  const nPick = all.filter((x) => hasPick(x.r)).length;
+  const pickLabel = MODE === "value" ? "妙味あり" : "堅実";
+  const chip = (f, label) => `<button type="button" data-filter="${f}" class="chip ${FILTER === f ? "on" : ""}" aria-pressed="${FILTER === f}">${label}</button>`;
+  return `<div class="filters" role="group" aria-label="レースの絞り込み">${chip("all", `すべて ${all.length}`)}${chip("open", `未締切 ${nOpen}`)}${chip("live", `直前済 ${nLive}`)}${chip("pick", `${pickLabel} ${nPick}`)}</div>`;
+}
 const evPct = (ev) => Math.round(ev * 100) + "%";
+const fmtSt = (v) => (v == null ? "" : (v < 0 ? "F" + Math.abs(v).toFixed(2).replace(/^0/, "") : v.toFixed(2).replace(/^0/, "")));
 
 function setNav(name) {
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === name));
@@ -109,7 +129,7 @@ function renderHome() {
   const now = Date.now();
   const all = [];
   T.venues.forEach((v) => v.races.forEach((r) => all.push({ v, r, t: deadlineDate(T.date, r.deadline) })));
-  const upcoming = all.filter((x) => x.t > now).sort((a, b) => a.t - b.t);
+  const upcoming = all.filter((x) => x.t > now && matchFilter(x.r, false)).sort((a, b) => a.t - b.t);
   const row = ({ v, r, t }, showVenue) => {
     const done = t <= now;
     const soon = !done && t - now < 30 * 60e3;
@@ -123,7 +143,7 @@ function renderHome() {
       <span class="res">${done ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
     </a>`;
   };
-  let h = statusBanner(T) + modeSwitch();
+  let h = statusBanner(T) + modeSwitch() + filterBar(all, now);
   if (upcoming.length && !isStale(T)) {
     h += `<h2>まもなく締切</h2><div class="card">${upcoming.slice(0, 6).map((x) => row(x, true)).join("")}</div>`;
   }
@@ -134,17 +154,21 @@ function renderHome() {
     return u.length ? Math.min(...u) : Infinity;
   };
   const venues = [...T.venues].sort((a, b) => nextOf(a) - nextOf(b));
+  let shown = 0;
   for (const v of venues) {
-    const rows = all.filter((x) => x.v === v).sort((a, b) => {
+    const rows = all.filter((x) => x.v === v && matchFilter(x.r, x.t <= now)).sort((a, b) => {
       const ad = a.t <= now, bd = b.t <= now;
       if (ad !== bd) return ad ? 1 : -1; // 未締切を上、終了を下
       return ad ? b.t - a.t : a.t - b.t;
     });
+    if (!rows.length) continue;
+    shown += rows.length;
     h += `<div class="card"><div class="venue-h"><span class="name">${esc(v.name)}</span>
       <span class="tag ${v.grade !== "一般" ? "g" : ""}">${esc(v.grade || "")}</span>
       <span class="sub">${esc(v.title)} ${v.day ? "第" + v.day + "日" : ""}</span></div>
       ${rows.map((x) => row(x, false)).join("")}</div>`;
   }
+  if (!shown) h += `<div class="empty">条件に合うレースはありません</div>`;
   $app.innerHTML = h;
 }
 
@@ -179,15 +203,31 @@ function renderRace(date, jcd, rno) {
   const v = TODAY && TODAY.venues.find((x) => x.jcd === +jcd);
   const r = v && v.races.find((x) => x.rno === +rno);
   if (!r) { $app.innerHTML = back + `<div class="empty">レースが見つかりません</div>`; return; }
+  const now = Date.now();
+  const next = [];
+  TODAY.venues.forEach((vv) => vv.races.forEach((rr) => {
+    const t = deadlineDate(TODAY.date, rr.deadline);
+    if (t > now && !(vv.jcd === v.jcd && rr.rno === r.rno)) next.push({ v: vv, r: rr, t });
+  }));
+  next.sort((a, b) => a.t - b.t);
+  const nextLink = next.length
+    ? `<a class="next-dl" href="${raceHash(date, next[0].v.jcd, next[0].r.rno)}">次締切 ${esc(next[0].v.name)}${next[0].r.rno}R (${next[0].r.deadline}) ▶</a>`
+    : "";
+  const rtab = v.races.length > 1
+    ? `<div class="rnav" role="navigation" aria-label="レース切替">${[...v.races].sort((a, b) => a.rno - b.rno).map((x) => {
+        const xd = deadlineDate(TODAY.date, x.deadline) <= now;
+        return `<a href="${raceHash(date, v.jcd, x.rno)}" class="${x.rno === r.rno ? "on" : ""} ${xd ? "done" : ""} ${x.live ? "lv" : ""}">${x.rno}R</a>`;
+      }).join("")}</div>`
+    : "";
   const boats = [...r.boats].sort((a, b) => a.waku - b.waku);
   const maxP = Math.max(...boats.map((b) => b.p));
   const w = r.weather;
-  let h = back + statusBanner(TODAY, true) + `
+  let h = `<div class="detail-top">${back}${nextLink}</div>${statusBanner(TODAY, true)}${rtab}
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
     <span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}
     ${MODE === "hit" && isSteady(r) ? '<span class="tag steady">堅実</span>' : ""}</div>
-    <div class="sub">${TODAY.date}　締切 ${r.deadline} ${Date.now() >= deadlineDate(TODAY.date, r.deadline) ? "（締切済み）" : ""}　${esc(v.title)}</div>
+    <div class="sub">${TODAY.date}　締切 ${r.deadline} ${now >= deadlineDate(TODAY.date, r.deadline) ? "（締切済み）" : ""}　${esc(v.title)}</div>
     <div class="sub">${r.live
       ? `<span class="tag live">直前情報を反映済み</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
       : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。展示が終わったレースから締切までに順に更新）`}</div>
@@ -203,18 +243,32 @@ function renderRace(date, jcd, rno) {
         <td colspan="4" class="sub">欠場</td></tr><tr><td></td><td colspan="5"></td></tr>`;
       continue;
     }
+    const exSub = [
+      b.ex_st != null ? `<span class="${b.ex_st < 0 ? "miss" : ""}">${b.ex_st < 0 ? fmtSt(b.ex_st) : "ST" + fmtSt(b.ex_st)}</span>` : "",
+      b.tilt != null && b.tilt !== -0.5 ? `チ${b.tilt > 0 ? "+" : ""}${b.tilt.toFixed(1)}` : "",
+    ].filter(Boolean).join(" ");
     h += `<tr><td>${waku(b.waku)}${b.course && b.course !== b.waku ? `<div class="sub">${b.course}コ</div>` : ""}</td>
-      <td><div class="nm">${esc(b.name)}${b.sub ? ' <span class="tag hold">交代</span>' : ""}</div><div class="sub">${esc(b.cls)} ${b.age ?? ""}歳 ${b.weight ?? ""}kg${b.sub ? `<br>交代前: ${esc(b.sub.from_name)}` : ""}</div></td>
+      <td><div class="nm">${esc(b.name)}${b.sub ? ' <span class="tag hold">交代</span>' : ""}</div><div class="sub">${esc(b.cls)} ${b.age ?? ""}歳 ${b.weight ?? ""}kg${b.avg_st != null ? ` ST${fmtSt(b.avg_st)}` : ""}${b.setsu_codes ? `<br>今節 ${esc(b.setsu_codes)}` : ""}${b.sub ? `<br>交代前: ${esc(b.sub.from_name)}` : ""}</div></td>
       <td class="num">${b.nat_win?.toFixed(2) ?? "-"}<br><span class="sub">${b.loc_win?.toFixed(2) ?? "-"}</span></td>
       <td class="num hide-s">${b.motor_no ?? ""}<br><span class="sub">${b.motor_2r?.toFixed(1) ?? "-"}%</span></td>
-      <td class="num">${b.exhibition ? b.exhibition.toFixed(2) : "-"}</td>
+      <td class="num">${b.exhibition ? b.exhibition.toFixed(2) : "-"}${exSub ? `<br><span class="sub">${exSub}</span>` : ""}</td>
       <td>${r.hold ? '<span class="sub">保留</span>' : `<div class="bar"><i style="width:${(b.p / maxP) * 100}%"></i><b>${pct(b.p)}</b></div>`}</td></tr>
       <tr><td></td><td colspan="5" class="reasons">${!r.hold && b.reasons.length ? "根拠: " + b.reasons.map((x) => esc(x.f)).join("・") : ""}</td></tr>`;
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
   h += modeSwitch();
-  const list = (bt, items) => `<div class="card"><h3>${BET_NAMES[bt]}${r.result ? (r.result.hits[bt] ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : ""}</h3>
-    ${items.map((x) => `<div class="pick"><span>${x.band ? `<span class="band ${x.band}">${x.band}</span>` : ""}<span class="c">${combo(x.combo)}</span></span><span>${pct(x.p)}</span></div>`).join("")}</div>`;
+  const list = (bt, items) => {
+    const comp = items.length > 1 && items.every((x) => x.odds > 0)
+      ? 1 / items.reduce((s, x) => s + 1 / x.odds, 0) : null;
+    const compNote = comp != null
+      ? ` <span class="sub ${comp < 1 ? "miss" : ""}">合成${comp.toFixed(2)}倍${comp < 1 ? "・ガミ注意" : ""}</span>` : "";
+    return `<div class="card"><h3>${BET_NAMES[bt]}${r.result ? (r.result.hits[bt] ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : ""}${compNote}</h3>
+    ${items.map((x) => {
+      const gami = items.length > 1 && x.odds != null && x.odds < items.length;
+      const odTxt = x.odds != null ? `<span class="sub ${gami ? "miss" : ""}">${x.odds.toFixed(1)}倍${gami ? "(ガミ)" : ""}・</span>` : "";
+      return `<div class="pick"><span>${x.band ? `<span class="band ${x.band}">${x.band}</span>` : ""}<span class="c">${combo(x.combo)}</span></span><span>${odTxt}${pct(x.p)}</span></div>`;
+    }).join("")}</div>`;
+  };
   if (r.hold) {
     h += `<div class="card sub">予想を一時停止しています。次回の更新で最新の出走表を取り直します。<br>参考: 朝の予想（番組表の選手で計算）は下の「朝の予想」。</div>`;
     h += morningCard(r);
@@ -237,7 +291,7 @@ function renderRace(date, jcd, rno) {
     <div class="card sub">3連単の帯: 本命=8%以上、中穴=3〜8%、大穴=3%未満（120通りの平均は約0.8%）。<br>
     複勝の確率は2着以内に入る確率。<br>
     ${(r.live ? r.pred_live : r.pred_pre)?.places_model
-      ? "着順別モデル使用。2着・3着は朝用モデルで計算し、先着艇によって確率が変わります。"
+      ? `着順別モデル使用。2着・3着も先着艇の並びと${r.live ? "直前情報を含む" : ""}各艇の特徴量から計算します。`
       : "Harville方式で1着確率から計算。"}</div></div>`;
   if (r.live) h += morningCard(r);
   $app.innerHTML = h;
@@ -290,11 +344,28 @@ const addAgg = (o, a) => {
   KEYS.forEach((k) => { ["points", "hits", "ret", "n"].forEach((x) => (o.bets[k][x] += a.bets[k][x] || 0)); });
 };
 const addW1 = (o, a) => { if (a) { o.races += a.races; o.hits += a.hits; o.ret += a.ret; } };
+function addThreshold(o, list, minEv) {
+  (list || []).forEach((r) => {
+    if (!r || !r.vp) return;
+    o.races += 1;
+    let boughtAny = false;
+    KEYS.forEach((k) => {
+      const items = (r.vp[k] || []).filter((it) => it[3] >= minEv);
+      if (!items.length) return;
+      boughtAny = true;
+      o.bets[k].points += items.length;
+      o.bets[k].ret += items.reduce((a, it) => a + it[4], 0);
+      o.bets[k].hits += items.some((it) => it[5]) ? 1 : 0;
+      o.bets[k].n += 1;
+    });
+    if (!boughtAny) o.skip += 1;
+  });
+}
 function summarize(days) {
   // 旧形式の日（朝・直前の区別なし）は「表示していた予想」にだけ入る
   const s = { fin: zero(), pre: zero(), live: zero(), w1: { races: 0, hits: 0, ret: 0 },
     pp: zero(), pl: zero(), pw1: { races: 0, hits: 0, ret: 0 }, hold: 0,
-    value: zero(), vh: zero(), vv: zero() };
+    value: zero(), vh: zero(), vv: zero(), ev120: zero() };
   days.forEach((d) => {
     addAgg(s.fin, { races: d.races, bets: d.bets });
     if (d.schema >= 2) {
@@ -303,6 +374,7 @@ function summarize(days) {
       s.hold += d.hold || 0;
       addAgg(s.value, d.pred_value);
       if (d.paired_value) { addAgg(s.vh, d.paired_value.live); addAgg(s.vv, d.paired_value.value); }
+      addThreshold(s.ev120, d.list, 1.2);
     }
   });
   return s;
@@ -348,7 +420,7 @@ function block(title, days) {
   }
   if (s.vh.races) {
     h += `<div class="sub" style="margin-top:8px">的中重視 vs 期待値重視（直前オッズが取れた同じレースだけ。期待値重視の的中率は買ったレースが分母）</div>
-    <table class="stats">${head()}<tbody>${row("的中重視", s.vh)}${row("期待値重視", s.vv, true)}</tbody></table>`;
+    <table class="stats">${head()}<tbody>${row("的中重視", s.vh)}${row("期待値重視", s.vv, true)}${s.ev120.races ? row("期待値120%+", s.ev120, true) : ""}</tbody></table>`;
   }
   if (s.hold) h += `<div class="sub">予想保留 ${s.hold}R（直前予想の集計から除外）</div>`;
   return h + `</div>`;
@@ -443,9 +515,11 @@ function load() {
     } catch {
       warning = TODAY ? "取得失敗。前回のデータを表示中" : "データを読み込めませんでした";
     }
+  })().finally(() => {
+    loading = null;
     showFreshness();
     renderToday();
-  })().finally(() => { loading = null; });
+  });
   return loading;
 }
 
@@ -478,6 +552,8 @@ window.addEventListener("hashchange", route);
 $app.addEventListener("click", (e) => {
   const b = e.target.closest && e.target.closest("[data-mode]");
   if (b) setMode(b.dataset.mode);
+  const f = e.target.closest && e.target.closest("[data-filter]");
+  if (f) setFilter(f.dataset.filter);
 });
 const $reload = document.getElementById("reload");  // 古い index.html が残っていても動くように
 if ($reload) $reload.addEventListener("click", () => reloadNow($reload));

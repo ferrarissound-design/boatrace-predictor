@@ -43,7 +43,10 @@ class Predictor:
         fp = DATA / "racer_form.json"
         self.form = {int(k): v for k, v in json.loads(fp.read_text())["ema"].items()} if fp.exists() else {}
         self.uses_form = any(f in FORM_COLS for k in self.m["models"].values() for f in k["features"]) or \
-            (self.places is not None and any(f in FORM_COLS for f in self.places["features"]))
+            (self.places is not None and (
+                any(f in FORM_COLS for f in self.places.get("features", ())) or
+                any(f in FORM_COLS for f in (self.places.get("live") or {}).get("features", ()))
+            ))
         if self.uses_form and not fp.exists():
             raise FileNotFoundError("モデルが直近の調子を使うのに racer_form.json が無い")
 
@@ -91,9 +94,10 @@ class Predictor:
             reasons[int(wk)] = [dict(f=name, v=round(v, 3)) for name, v in g if v > 0.02]
         markets = None
         if self.places is not None and len(boats) >= 3:
-            m = self.places
-            # 先着枠の補正は枠番基準。直前の展示・気象は1着分布に反映済み。
-            raw = raw_features(df.fillna(m["fill"]), "pre", m["venue_course"], m["st_mean"],
+            use_live = kind == "live" and isinstance(self.places.get("live"), dict)
+            m = self.places["live"] if use_live else self.places
+            p_kind = "live" if use_live else "pre"
+            raw = raw_features(df.fillna(m["fill"]), p_kind, m["venue_course"], m["st_mean"],
                                features=m["features"], form_mean=m.get("form_mean"))
             z = (raw[m["features"]].to_numpy() - m["mean"]) / m["sd"]
             x = np.zeros((1, 6, z.shape[1]))

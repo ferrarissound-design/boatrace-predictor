@@ -46,16 +46,17 @@ def setsu() -> None:
         sys.exit("番組表の今節成績が成績と合わない")
 
 
-def as_of(old: str) -> None:
-    o = json.loads(Path(old).read_text())["as_of"]
-    for name in ("racer_st.json", "racer_form.json"):
+def as_of(old: str, old_form: str | None = None) -> None:
+    o_st = json.loads(Path(old).read_text())["as_of"]
+    o_fm = json.loads(Path(old_form).read_text())["as_of"] if old_form and Path(old_form).exists() else o_st
+    for name, o in (("racer_st.json", o_st), ("racer_form.json", o_fm)):
         n = json.loads((ROOT / "site" / "data" / name).read_text())["as_of"]
         print(name, "as_of", o, "→", n)
-        if n < o and name == "racer_st.json":
+        if n < o:
             sys.exit(f"{name} が前の日付に戻る（{o} → {n}）。取り込みの最終日を確認")
 
 
-def catch_up(old: str) -> None:
+def catch_up(old: str, old_form: str | None = None) -> None:
     import os
     import shutil
     from boatrace.download import read_text
@@ -83,6 +84,11 @@ def catch_up(old: str) -> None:
                                          e["finish"]) for e in entries])
         fm["as_of"] = d.isoformat()
         d += dt.timedelta(days=1)
+    if fm["as_of"] < target and old_form and Path(old_form).exists():
+        prev_fm = json.loads(Path(old_form).read_text())
+        if prev_fm.get("as_of", "") > fm["as_of"]:
+            fm = prev_fm
+            print(f"racer_form.json: 毎日更新してきたもの（{fm['as_of']} まで）を残す")
     fp.write_text(json.dumps(fm, ensure_ascii=False))
     print(f"racer_form.json as_of {fm['as_of']}（目標 {target}）")
     if fm["as_of"] != target:
@@ -96,8 +102,8 @@ if __name__ == "__main__":
     elif cmd == "setsu":
         setsu()
     elif cmd == "catch-up":
-        catch_up(sys.argv[2])
+        catch_up(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     elif cmd == "as-of":
-        as_of(sys.argv[2])
+        as_of(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:
         sys.exit(__doc__)

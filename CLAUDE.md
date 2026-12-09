@@ -61,3 +61,18 @@
   - 再学習は .github/workflows/retrain.yml。BOATRACE_OFFLINE=1 で公式サイトには取りに行かず、places-v1-a/b/c と fetch-cache のキャッシュだけで前日まで取り込む。racer_st/racer_form の as_of が戻る時は失敗
   - モデル更新の当日（today.json に今節成績が無い）は、取得済みの番組表から補完する（daily.backfill_setsu）
   - 初回の再学習（2026-12-08）はキャッシュに 12/5 の K・B と 12/6 の B が無く、学習データは 12/4 まで。racer_st は日次の 12/7 を残し、racer_form は取得済みの K で 12/7 まで進めた。結果は docs/VALIDATION.md 末尾
+- 2026-12-09 再学習キャッシュ欠落防止・直前更新カバレッジ拡大・オッズ詳細記録・画面改善
+  - daily.prune_cache で直前HTML（cache/live）は従来通り3日、再学習用のLZH（cache/raw）は400日残すように分離（3日ごとのLZH欠落を防ぐ）
+  - chain.py は today.json の締切を参照し、35分以内に締切が来るレースがある時間帯は毎時20分・50分を加えて15分間隔にする（23:20超の未確定レースがあれば23:50も1回追加）。それ以外の時間帯や today.json 未取得時は従来の30分間隔
+  - daily.refresh_live は場コード順ではなく締切が近い順に取得・計算する。直前オッズが取れた時は的中重視の買い目にもオッズを添える（トリガミ・合成オッズ表示用）
+  - compact / settle_day で期待値重視の買い目ごとの詳細（vp: [組番, 確率, 取得オッズ, 期待値, 払戻, 的中]）と取得リードタイム（odds_min）を履歴に残し、成績画面で「期待値120%+」の比較行も集計する
+  - 画面に一覧の絞り込み（すべて／未締切／直前済／堅実・妙味あり）、レース詳細の同場1R〜12R切替と次締切リンク、出走表の平均ST・今節着順・展示ST・チルト表示を追加（sw.js は v8）
+- 2026-12-09 不具合の見直し
+  - daily.yml の next ジョブを update の後に動かす（needs: update、if: !cancelled()）。並行だと chain.py が1回前の today.json で次の時刻を決めていた。更新の失敗や wait_only の回でもつながり、手で取り消した時だけ止まるのは従来どおり
+  - .github/workflows/cache-keepalive.yml：places-v1-a/b/c を2日おきに戻して、7日未使用での削除と容量超過時の削除（古い順）を避ける。戻せなければ失敗（retrain.yml が使えなくなる前の警告）。places-v1-* が main から読めるか（作ったブランチ）は未確認
+- 2026-12-09 着順別モデル（places）v2
+  - 3着の段階に (1着艇, 2着艇) ごとの補正 pair_bias（6×6×6、L2=5.0）を追加し、足し算では表せない並びの効果を学習する（places.PAIR_L2）
+  - 2着・3着の特徴量に全国2連率・当地2連率（nat_2r/loc_2r、当地なしは全国で代用）を追加（features.PLACE_FEATURES）。1着モデルの特徴量は変更なし
+  - places_model.json に直前用 live（展示タイム・展示ST・進入などを含む2着・3着モデル）を追加。進入の扱い（枠なり/実際）は compare_places の対数損失が低い方を採用。live が無い旧ファイルでは従来どおり pre を使う
+  - 再学習は racer_form の as_of が戻る時も失敗させ、キャッチアップが短い時は前の racer_form.json を残す
+  - 実データでの検証（56,157レース、docs/places_report.json・docs/VALIDATION.md）：朝は旧v1比 38.43%→38.56%（+0.14pt、回収 77.82%→78.22%、log loss 3.8142→3.8114）、直前は旧本番比 38.57%→39.11%（+0.54pt [+0.36, +0.71]、回収 78.16%→79.34%、log loss 3.8039→3.7931）。live_course=waku が自動採用され本番反映済み

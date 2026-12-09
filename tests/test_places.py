@@ -113,3 +113,53 @@ def test_masked_joint_markets():
     np.testing.assert_allclose([sum(ex.values()), sum(qu.values()), sum(tri.values()), sum(top)],
                                [1, 1, 1, 2])
     np.testing.assert_allclose([sum(v for k, v in tri.items() if k[0] == i) for i in range(6)], p[0])
+
+
+def test_triple_pair_bias_learns_non_additive_order_effect():
+    """(1着, 2着) の組み合わせ固有の3着（加法形では50:50に潰れるXOR関係）を学べる。"""
+    # 1着∈{0,5} × 2着∈{1,4} → 3着∈{2,3} のXOR。単独の1着・2着ごとの周辺分布はすべて 2と3 が同数
+    order = np.array([[0, 1, 2], [0, 4, 3], [5, 1, 3], [5, 4, 2]] * 80)
+    x = np.zeros((len(order), 6, 1))
+    s2 = fit_stage(x, order, 1)
+    s3_add = fit_stage(x, order, 2, pair_l2=None)
+    s3_pair = fit_stage(x, order, 2, pair_l2=0.5)
+    assert np.shape(s3_pair["pair_bias"]) == (6, 6, 6)
+    p_add = probabilities(x[:1], [0], s2, s3_add)[0]
+    p_pair = probabilities(x[:1], [0], s2, s3_pair)[0]
+    for i, j, expected in ((0, 1, 2), (0, 4, 3), (5, 1, 3), (5, 4, 2)):
+        mask = (ORDERS[:, 0] == i) & (ORDERS[:, 1] == j)
+        assert ORDERS[mask][p_pair[mask].argmax(), 2] == expected
+        # 加法バイアスでは 2 と 3 に差をつけられないが、pair_bias は明確に差をつける
+        k2 = p_pair[mask & (ORDERS[:, 2] == 2)][0]
+        k3 = p_pair[mask & (ORDERS[:, 2] == 3)][0]
+        a2 = p_add[mask & (ORDERS[:, 2] == 2)][0]
+        a3 = p_add[mask & (ORDERS[:, 2] == 3)][0]
+        assert abs(a2 - a3) < 1e-6 and max(k2, k3) / min(k2, k3) > 20
+
+
+def test_live_places_uses_exhibition_in_second_and_third(env, monkeypatch):
+    """直前予想では、展示タイムの違いが2・3着の条件付き分布にも直接反映される。"""
+    from boatrace import predict, train_places
+    _, boats = program()
+    rows = []
+    for r_i in range(20):
+        fast = 5 if r_i % 2 == 0 else 6
+        slow = 6 if fast == 5 else 5
+        _, es = results(order=(1, fast, 2))
+        for b, e in zip(boats[:6], es[:6]):
+            ex = 6.60 if b["waku"] == fast else (6.95 if b["waku"] == slow else 6.80)
+            rows.append({**b, **e, "race_key": f"r{r_i}", "rno": r_i + 1, "avg_st": 0.15,
+                         "exhibition": ex, "course": b["waku"], "wind": 2.0, "wave": 2.0})
+    frame = pd.DataFrame(rows)
+    monkeypatch.setattr(train_places, "load", lambda: (None, frame, None))
+    monkeypatch.setattr(train_places, "DATA", env.data)
+    monkeypatch.setattr(train_places, "WORK", env.data)
+    train_places.main()
+    pred = predict.Predictor()
+    b_fast5 = [dict(b, course=b["waku"], exhibition=(6.60 if b["waku"] == 5 else 6.90)) for b in boats[:6]]
+    b_fast6 = [dict(b, course=b["waku"], exhibition=(6.60 if b["waku"] == 6 else 6.90)) for b in boats[:6]]
+    r5 = pred.race(b_fast5, 4, "live", weather={"wind": 2.0, "wave": 2.0})
+    r6 = pred.race(b_fast6, 4, "live", weather={"wind": 2.0, "wave": 2.0})
+    ex5 = r5["markets"][0][0]
+    ex6 = r6["markets"][0][0]
+    assert (ex5[(0, 4)] / ex5[(0, 5)]) > (ex6[(0, 4)] / ex6[(0, 5)])

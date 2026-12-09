@@ -7,24 +7,128 @@
       "hits": 20477,
       "hit_pct": 36.46384244172587,
       "roi_pct": 77.09151723442017,
-      "log_loss": 4.007626967842561
+      "log_loss": 4.007627094483789
     },
     "conditional": {
+      "hits": 21656,
+      "hit_pct": 38.56331356732019,
+      "roi_pct": 78.21788319651453,
+      "log_loss": 3.8113673642742527
+    },
+    "conditional_v1": {
       "hits": 21579,
       "hit_pct": 38.42619798066136,
-      "roi_pct": 77.80027423117332,
-      "log_loss": 3.8142439636884604
+      "roi_pct": 77.81683494488665,
+      "log_loss": 3.814245438379908
+    },
+    "conditional_pair": {
+      "hits": 21580,
+      "hit_pct": 38.42797870256602,
+      "roi_pct": 77.74898944031911,
+      "log_loss": 3.8141278746808833
     }
   },
   "unique_hits": {
-    "harville": 2466,
-    "conditional": 3568
+    "harville": 2511,
+    "conditional": 3690
   },
-  "delta_points": 1.9623555389354845,
+  "delta_points": 2.099471125594316,
   "delta_day_bootstrap_95": [
-    1.6975740066442684,
-    2.2319461802430687
+    1.8225389203863767,
+    2.3764943835190713
   ],
+  "vs_v1": {
+    "unique_hits": {
+      "conditional_v1": 614,
+      "conditional": 691
+    },
+    "delta_points": 0.1371155866588315,
+    "delta_day_bootstrap_95": [
+      0.0071853218866146555,
+      0.2688088899683897
+    ]
+  },
+  "live": {
+    "note": "\u9032\u5165=\u67a0\u756a\u3067\u4ee3\u7528\uff08\u4e88\u60f3\u6642\u70b9\u3067\u5206\u304b\u308b\u60c5\u5831\u3060\u3051\uff09",
+    "metrics": {
+      "harville": {
+        "hits": 20404,
+        "hit_pct": 36.333849742685686,
+        "roi_pct": 77.72554326857441,
+        "log_loss": 4.0362975054712615
+      },
+      "pre_places_v2": {
+        "hits": 21771,
+        "hit_pct": 38.76809658635611,
+        "roi_pct": 78.82537647428934,
+        "log_loss": 3.800998907980711
+      },
+      "pre_places_v1": {
+        "hits": 21660,
+        "hit_pct": 38.57043645493883,
+        "roi_pct": 78.15511274937526,
+        "log_loss": 3.803876982086307
+      },
+      "live_places_waku": {
+        "hits": 21963,
+        "hit_pct": 39.10999519205086,
+        "roi_pct": 79.34166711184714,
+        "log_loss": 3.793080836836454
+      },
+      "live_places_actual": {
+        "hits": 21938,
+        "hit_pct": 39.065477144434354,
+        "roi_pct": 79.28851256299303,
+        "log_loss": 3.794185453401164
+      }
+    },
+    "vs_base": {
+      "harville": {
+        "unique_hits": {
+          "pre_places_v1": 4256,
+          "harville": 3000
+        },
+        "delta_points": -2.2365867122531475,
+        "delta_day_bootstrap_95": [
+          -2.5453486257032605,
+          -1.9361299932908838
+        ]
+      },
+      "pre_places_v2": {
+        "unique_hits": {
+          "pre_places_v1": 607,
+          "pre_places_v2": 718
+        },
+        "delta_points": 0.19766013141727656,
+        "delta_day_bootstrap_95": [
+          0.06998290993653589,
+          0.32683034485377155
+        ]
+      },
+      "live_places_waku": {
+        "unique_hits": {
+          "pre_places_v1": 1157,
+          "live_places_waku": 1460
+        },
+        "delta_points": 0.5395587371120252,
+        "delta_day_bootstrap_95": [
+          0.3599586553332827,
+          0.7148064499876667
+        ]
+      },
+      "live_places_actual": {
+        "unique_hits": {
+          "pre_places_v1": 1266,
+          "live_places_actual": 1544
+        },
+        "delta_points": 0.4950406894955215,
+        "delta_day_bootstrap_95": [
+          0.31978598599139524,
+          0.6753296220996028
+        ]
+      }
+    }
+  },
   "training": [
     "2023-12-01",
     "2025-12-04"
