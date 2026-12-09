@@ -118,12 +118,14 @@ jobs:
             exit 1
           fi
 
-  # 更新（update）と並行して動き、次の更新時刻まで待って次の回を起動する。
-  # update に依存させない（needs なし）ので、更新が失敗しても、待つだけの回で update が
-  # 飛ばされても、次の回はつながる。手で取り消した時はここも取り消されて、つながない。
-  # 同じ回の update が終わるまで次の回は待ちに並ぶ（concurrency）ので、重なって動くことはない
+  # update が終わってから動き、次の更新時刻まで待って次の回を起動する。
+  # 更新時刻（chain.py）は today.json の締切で決まるので、この回の update が push した
+  # 最新の today.json を読む必要がある（2026-12-09 まで並行で動いていて、1回前のものを読んでいた）。
+  # !cancelled() なので、更新が失敗しても、待つだけの回で update が飛ばされても、次の回はつながる。
+  # 手で取り消した時はつながない。次の回はこの回が終わるまで待ちに並ぶ（concurrency）ので重ならない
   next:
-    if: github.ref == 'refs/heads/main'
+    needs: update
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 310
     permissions:
