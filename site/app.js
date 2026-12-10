@@ -103,13 +103,17 @@ const STATUS_MSG = {
   parse_error: "データ取得に失敗しました。次回更新時に再試行します",
   no_races: "本日の開催はありません",
 };
-function statusBanner(T) {
+const raceHash = (date, venue, race) => `#/race/${date}/${venue}/${race}`;
+const jstDate = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(Date.now());
+const isStale = (T) => Boolean(T?.stale || (T?.date && T.date < jstDate()));
+function statusBanner(T, detail = false) {
   if (!T) return "";
   const msgs = [];
   const st = T.status || (T.no_races ? "no_races" : "ok");
   if (st !== "ok" && STATUS_MSG[st]) msgs.push(STATUS_MSG[st]);
-  if (T.stale && T.venues && T.venues.length) msgs.push(`前回取得したデータを表示しています（${T.date.slice(5).replace("-", "/")}）`);
-  return msgs.length ? `<div class="banner ${st === "no_races" ? "" : "warn"}">${msgs.map(esc).join("<br>")}</div>` : "";
+  if (isStale(T) && T.venues?.length) msgs.push(`前回取得したデータを表示しています（${T.date.slice(5).replace("-", "/")}、参考表示）`);
+  if (detail && warning) msgs.push(warning);
+  return msgs.length ? `<div class="banner ${st === "no_races" && !isStale(T) && !(detail && warning) ? "" : "warn"}">${msgs.map(esc).join("<br>")}</div>` : "";
 }
 const HOLD_MSG = "選手交代を検知しました。最新情報を取得できないため、予想を一時停止しています。";
 
@@ -132,7 +136,7 @@ function renderHome() {
     const pk = r.hold
       ? '<span class="tag hold">予想保留</span> <span class="sub">選手交代</span>'
       : MODE === "value" ? valueLabel(r, done) : hitLabel(r);
-    return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
+    return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="${raceHash(T.date, v.jcd, r.rno)}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}</span>
       <span class="pk">${pk}</span>
@@ -140,7 +144,7 @@ function renderHome() {
     </a>`;
   };
   let h = statusBanner(T) + modeSwitch() + filterBar(all, now);
-  if (upcoming.length && !T.stale) {
+  if (upcoming.length && !isStale(T)) {
     h += `<h2>まもなく締切</h2><div class="card">${upcoming.slice(0, 6).map((x) => row(x, true)).join("")}</div>`;
   }
   h += `<h2>${T.date.replace(/-/g, "/")} 開催 ${T.venues.length}場</h2>`;
@@ -185,11 +189,20 @@ function valueLabel(r, done = false) {
 }
 
 // ---------------------------------------------------------------- レース詳細
-function renderRace(jcd, rno) {
+function renderRace(date, jcd, rno) {
   setNav("");
+  const back = '<a class="back" href="#/">← 今日の一覧</a>';
+  if (!TODAY) {
+    $app.innerHTML = back + `<div class="empty">${loading ? "読み込み中…" : "レースデータを読み込めませんでした"}</div>`;
+    return;
+  }
+  if (date !== TODAY.date) {
+    $app.innerHTML = back + `<div class="banner warn" role="status">${esc(date)} のレースは、現在のデータでは表示できません。</div>`;
+    return;
+  }
   const v = TODAY && TODAY.venues.find((x) => x.jcd === +jcd);
   const r = v && v.races.find((x) => x.rno === +rno);
-  if (!r) { $app.innerHTML = `<div class="empty">レースが見つかりません</div>`; return; }
+  if (!r) { $app.innerHTML = back + `<div class="empty">レースが見つかりません</div>`; return; }
   const now = Date.now();
   const next = [];
   TODAY.venues.forEach((vv) => vv.races.forEach((rr) => {
@@ -198,18 +211,18 @@ function renderRace(jcd, rno) {
   }));
   next.sort((a, b) => a.t - b.t);
   const nextLink = next.length
-    ? `<a class="next-dl" href="#/race/${next[0].v.jcd}/${next[0].r.rno}">次締切 ${esc(next[0].v.name)}${next[0].r.rno}R (${next[0].r.deadline}) ▶</a>`
+    ? `<a class="next-dl" href="${raceHash(date, next[0].v.jcd, next[0].r.rno)}">次締切 ${esc(next[0].v.name)}${next[0].r.rno}R (${next[0].r.deadline}) ▶</a>`
     : "";
   const rtab = v.races.length > 1
     ? `<div class="rnav" role="navigation" aria-label="レース切替">${[...v.races].sort((a, b) => a.rno - b.rno).map((x) => {
         const xd = deadlineDate(TODAY.date, x.deadline) <= now;
-        return `<a href="#/race/${v.jcd}/${x.rno}" class="${x.rno === r.rno ? "on" : ""} ${xd ? "done" : ""} ${x.live ? "lv" : ""}">${x.rno}R</a>`;
+        return `<a href="${raceHash(date, v.jcd, x.rno)}" class="${x.rno === r.rno ? "on" : ""} ${xd ? "done" : ""} ${x.live ? "lv" : ""}">${x.rno}R</a>`;
       }).join("")}</div>`
     : "";
   const boats = [...r.boats].sort((a, b) => a.waku - b.waku);
   const maxP = Math.max(...boats.map((b) => b.p));
   const w = r.weather;
-  let h = `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
+  let h = `<div class="detail-top">${back}${nextLink}</div>${statusBanner(TODAY, true)}${rtab}
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
     <span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}
@@ -423,11 +436,22 @@ async function renderStats() {
     const idx = await getJSON("data/history/index.json", source);
     if (id !== view) return;
     if (!Array.isArray(idx.months)) throw new Error("Invalid history index");
-    const months = await Promise.all(idx.months.map(m => getJSON(`data/history/${m}.json`, source)));
+    const results = await Promise.allSettled(idx.months.map(async (m) => {
+      const data = await getJSON(`data/history/${m}.json`, source);
+      if (data?.month !== m || !data.days || typeof data.days !== "object" || Array.isArray(data.days)) {
+        throw new Error("Invalid history month");
+      }
+      return data;
+    }));
     if (id !== view) return;
+    const months = results.flatMap((r) => r.status === "fulfilled" ? [r.value] : []);
+    const failed = idx.months.filter((_, i) => results[i].status === "rejected");
+    if (failed.length && !months.length) throw new Error("All history months unavailable");
     const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
-    $app.innerHTML = notice + (months.length ? statsHTML(months)
+    const partial = failed.length ? `<div class="banner warn" role="status">未取得: ${failed.map(esc).join("、")}。表示できた月だけで集計しています。<br><button id="retry">もう一度読み込む</button></div>` : "";
+    $app.innerHTML = notice + partial + (months.length ? statsHTML(months, failed.length > 0)
       : '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
+    if (failed.length) document.getElementById("retry").onclick = renderStats;
   } catch {
     if (id !== view) return;
     $app.innerHTML = '<div class="empty" role="alert">成績を読み込めませんでした。<br><button id="retry">もう一度読み込む</button></div>';
@@ -435,13 +459,13 @@ async function renderStats() {
   }
 }
 
-function statsHTML(months) {
+function statsHTML(months, partial = false) {
   const days = {};
   months.forEach((M) => Object.assign(days, M.days));
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
-  h += block(`通算 ${all.length}日`, all);
+  h += block(`${partial ? "部分集計" : "通算"} ${all.length}日`, all);
   months.slice().reverse().forEach((M) => { h += block(`${M.month}`, Object.values(M.days)); });
   const dk = Object.keys(days).sort().reverse().slice(0, 31);
   h += `<div class="card"><h3>日別（直近31日・表示した予想）</h3><table class="stats">${head()}<tbody>${dk.map((d) => row(d.slice(5), summarize([days[d]]).fin)).join("")}</tbody></table></div>`;
@@ -452,7 +476,7 @@ function statsHTML(months) {
 }
 
 // 起動と表示中の更新
-let warning = "", loading = false;
+let warning = "", loading = null;
 function showFreshness() {
   const el = document.getElementById("updated");
   const ok = TODAY?.fetched_at || TODAY?.updated_at;
@@ -466,28 +490,37 @@ function showFreshness() {
 
 const page = () => location.hash.replace(/^#\/?/, "").split("/");
 function renderToday() {
-  const [name, venue, race] = page();
+  const [name, first, second, third] = page();
   if (name === "stats") return;
-  if (name === "race") renderRace(venue, race);
-  else renderHome();
+  if (name !== "race") return renderHome();
+  // 旧URLは、最初に表示できるデータの日付をURLに付けて固定する。
+  if (third === undefined && TODAY && /^\d+$/.test(first) && /^\d+$/.test(second)) {
+    history.replaceState(history.state, "", raceHash(TODAY.date, first, second));
+    return renderRace(TODAY.date, first, second);
+  }
+  return renderRace(first, second, third);
 }
 
-async function load() {
-  if (loading) return;
-  loading = true;
-  const source = {};
-  try {
-    const data = await getJSON("data/today.json", source);
-    if (!Array.isArray(data?.venues)) throw new Error("Invalid races");
-    TODAY = data;
-    warning = source.cached ? "通信できないため保存済みデータを表示中" : "";
-  } catch {
-    warning = TODAY ? "取得失敗。前回のデータを表示中" : "データを読み込めませんでした";
-  } finally {
-    loading = false;
-  }
-  showFreshness();
-  renderToday();
+function load() {
+  if (loading) return loading;
+  loading = (async () => {
+    const source = {};
+    try {
+      const data = await getJSON("data/today.json", source);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(data?.date) || !Array.isArray(data.venues)) {
+        throw new Error("Invalid races");
+      }
+      TODAY = data;
+      warning = source.cached ? "通信できないため保存済みデータを表示中" : "";
+    } catch {
+      warning = TODAY ? "取得失敗。前回のデータを表示中" : "データを読み込めませんでした";
+    }
+  })().finally(() => {
+    loading = null;
+    showFreshness();
+    renderToday();
+  });
+  return loading;
 }
 
 // 更新ボタン：公開済みのJSONをその場で読み直す（成績ページなら成績も）

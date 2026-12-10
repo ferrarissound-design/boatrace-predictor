@@ -5,9 +5,11 @@ const fs = require("node:fs");
 
 function screen(fetch, extra = {}) {
   const app = {}, retry = {}, updated = {classList:{toggle(){}}};
+  const location = {hash:"#/stats"};
   const context = vm.createContext({
     ...extra,
-    fetch, AbortController, navigator:{}, location:{hash:"#/stats"},
+    fetch, AbortController, navigator:{}, location,
+    history:{replaceState(_state,_title,hash){location.hash=hash}},
     window:{addEventListener(){},scrollTo(){}},
     document:{getElementById:id=>({app,retry,updated})[id],querySelectorAll:()=>[],
       addEventListener(){},visibilityState:"visible"},
@@ -186,7 +188,8 @@ test("詳細で同場レース切替・次締切リンク・ST/今節・トリ�
       {combo:"1-2",p:0.35,odds:2.1},{combo:"1-3",p:0.2,odds:4.0},{combo:"1-4",p:0.1,odds:6.0}];
     location.hash="#/race/7/1";renderToday()`);
   assert.match(app.innerHTML,/次締切 蒲郡2R \(20:30\)/);
-  assert.match(app.innerHTML,/href="#\/race\/7\/2"/);
+  const hrefs = [...app.innerHTML.matchAll(/href="(#\/race[^"]+)"/g)].map((x)=>x[1]);
+  assert.deepEqual(hrefs, [2,1,2,3].map(r=>"#/race/2026-12-08/7/"+r));
   assert.match(app.innerHTML,/ST\.14/);
   assert.match(app.innerHTML,/今節 121/);
   assert.match(app.innerHTML,/F\.02/);
@@ -212,4 +215,119 @@ test("成績に vp 詳細がある日は期待値120%+の集計も出す",()=>{
   const html=run(`statsHTML([{month:"2026-12",days:{"2026-12-09":${JSON.stringify(d)}}}])`);
   assert.match(html,/期待値120%\+/);
   assert.match(html,/300\.0%/);   // 1.25 の1Rだけ買い、300円払戻 → 回収率300%
+});
+
+test("古いデータの詳細を直接開いても参考表示になり、リンクには日付が付く",()=>{
+  const {app,run}=screen();
+  run(DAY + 'TODAY.stale=true;TODAY.status="waiting";renderToday()');
+  assert.match(app.innerHTML,/#\/race\/2026-12-08\/7\/1/);
+  run('location.hash="#/race/2026-12-08/7/1";renderToday()');
+  assert.match(app.innerHTML,/前回取得したデータ.*参考表示/);
+  assert.match(app.innerHTML,/蒲郡 1R/);
+});
+
+test("旧リンクも日付を固定し、日をまたいで別レースに差し替えない",()=>{
+  const {app,run}=screen();
+  run(DAY + 'location.hash="#/race/7/1";renderToday()');
+  assert.equal(run("location.hash"),"#/race/2026-12-08/7/1");
+  run('TODAY.date="2026-12-09";renderToday()');
+  assert.match(app.innerHTML,/2026-12-08 のレースは、現在のデータでは表示できません/);
+  assert.doesNotMatch(app.innerHTML,/蒲郡 1R/);
+});
+
+test("サーバー側のstaleがfalseでも、日付が過ぎた保存データには警告",()=>{
+  const {app,run}=screen();
+  run(DAY + 'TODAY.stale=false;warning="保存済み";Date.now=()=>deadlineDate("2026-12-09","00:01");location.hash="#/race/2026-12-08/7/1";renderToday()');
+  assert.match(app.innerHTML,/前回取得したデータ.*参考表示/);
+  assert.match(app.innerHTML,/保存済み/);
+});
+
+test("自動更新中に更新を押しても既存の通信完了を待つ",async()=>{
+  let resolve, calls=0;
+  const {run}=screen(()=>{calls++;return new Promise(r=>{resolve=r})});
+  run('location.hash="#/";var B={};var existing=load()');
+  const done=run("reloadNow(B)");
+  await new Promise(r=>setImmediate(r));
+  assert.equal(run("B.disabled"),true);
+  assert.equal(calls,1);
+  resolve(json({date:"2026-12-09",venues:[]}));
+  await done;
+  assert.equal(run("B.disabled"),false);
+  assert.equal(calls,1);
+});
+
+test("一部の月だけ失敗したら部分集計を表示し、再試行で全月に戻る",async()=>{
+  let fail=true;
+  const {app,retry,run}=screen(async path=>{
+    if(path.endsWith("index.json"))return json({months:["2026-11","2026-12"]});
+    if(path.endsWith("2026-12.json")&&fail)return {ok:false,status:503};
+    return json({month:path.slice(-12,-5),days:{}});
+  });
+  await run("renderStats()");
+  assert.match(app.innerHTML,/未取得: 2026-12/);
+  assert.match(app.innerHTML,/部分集計/);
+  assert.match(app.innerHTML,/<h3>2026-11<\/h3>/);
+  assert.doesNotMatch(app.innerHTML,/通算/);
+  fail=false;
+  await retry.onclick();
+  assert.match(app.innerHTML,/通算/);
+  assert.match(app.innerHTML,/<h3>2026-12<\/h3>/);
+});
+
+test("Service Workerは回線断と503で保存済みJSONへフォールバックする",async()=>{
+  const handlers = {};
+  let status=503, saved=true, writes=0;
+  const origin="https://example.test";
+  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{
+    self:{addEventListener:(type,fn)=>{handlers[type]=fn}},location:{origin},
+    URL,Response,Headers,
+    fetch:async()=>{
+      if(status===0)throw new TypeError("offline");
+      return new Response('{"network":true}',{status});
+    },
+    caches:{
+      match:async()=>saved?new Response('{"saved":true}',{headers:{"Content-Type":"application/json"}}):undefined,
+      open:async()=>({put:async()=>{writes++}})
+    }
+  });
+  async function fetchData(){
+    let response;const pending=[];
+    handlers.fetch({request:{method:"GET",url:origin+"/data/today.json"},
+      respondWith:p=>{response=p},waitUntil:p=>pending.push(p)});
+    const res=await response;await Promise.all(pending);return res;
+  }
+  for(const s of [503,0]){
+    status=s;const res=await fetchData();assert.equal(res.headers.get("X-Offline"),"1");
+    assert.deepEqual(await res.json(),{saved:true});
+  }
+  status=404;assert.equal((await fetchData()).status,404);
+  status=503;saved=false;assert.equal((await fetchData()).status,503);
+  status=200;assert.equal((await fetchData()).status,200);assert.equal(writes,1);
+});
+
+test("直接開いたレースの取得に失敗したら読み込み中の表示を残さない",async()=>{
+  const {app,run}=screen(async()=>{throw new TypeError("offline")});
+  await run('location.hash="#/race/2026-12-08/7/1";load()');
+  assert.match(app.innerHTML,/レースデータを読み込めませんでした/);
+  assert.doesNotMatch(app.innerHTML,/読み込み中/);
+});
+
+test("Service Workerの更新で旧画面キャッシュだけを置き換え、データは残す",async()=>{
+  const handlers={}, entries=new Set(["shell-v9","data"]);
+  let assets, claimed=false, skipped=false;
+  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{
+    self:{addEventListener:(type,fn)=>{handlers[type]=fn},skipWaiting:()=>{skipped=true},
+      clients:{claim:()=>{claimed=true}}},
+    caches:{
+      open:async key=>{entries.add(key);return {addAll:async paths=>{assets=paths}}},
+      keys:async()=>[...entries],delete:async key=>entries.delete(key)
+    }
+  });
+  const event=type=>new Promise(resolve=>handlers[type]({waitUntil:resolve}));
+  await event("install");
+  assert.ok(skipped);
+  assert.ok(assets.includes("app.js"));
+  await event("activate");
+  assert.deepEqual([...entries],["data","shell-v10"]);
+  assert.ok(claimed);
 });
