@@ -1,0 +1,54 @@
+name: Places scale check (temporary)
+# 計測用の一時ワークフロー。claude/places-first-scale-measure ブランチでこのファイルを変えた push だけで動く。
+# 公式サイトには取りに行かない（BOATRACE_OFFLINE=1、キャッシュの LZH だけ）。何もコミットしない。
+on:
+  push:
+    branches: ["claude/places-first-scale-measure"]
+    paths: [".github/workflows/places-scale-check.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      BOATRACE_OFFLINE: "1"
+      OPENBLAS_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-a-restore
+          restore-keys: places-v1-a-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-b-restore
+          restore-keys: places-v1-b-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-c-restore
+          restore-keys: places-v1-c-
+          fail-on-cache-miss: true
+      - name: 取り込み（12/9 の記録と同じ 2023-12-01〜2026-12-04）
+        run: |
+          python -m boatrace.dataset 2023-12-01 2026-12-04
+          cat work/missing_days.csv
+      - name: 修正前と修正後の比較
+        run: |
+          python scripts/places_scale_check.py | tee work/scale_check_log.txt
+          { echo '~~~'; cat work/scale_check.json; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scale-check
+          path: work/scale_check.json
