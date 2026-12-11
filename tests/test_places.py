@@ -163,3 +163,39 @@ def test_live_places_uses_exhibition_in_second_and_third(env, monkeypatch):
     ex5 = r5["markets"][0][0]
     ex6 = r6["markets"][0][0]
     assert (ex5[(0, 4)] / ex5[(0, 5)]) > (ex6[(0, 4)] / ex6[(0, 5)])
+
+
+def test_first_place_keeps_its_own_scaling(tmp_path, monkeypatch):
+    """1着確率は1着モデル（fit_kind）の補完・標準化のまま。着順別モデルの尺度に載せ替えない。"""
+    rows = []
+    for date in ("2025-12-03", "2025-12-04", "2025-12-05", "2025-12-06"):
+        _, boats = program(date)
+        _, es = results(date)
+        rows.extend(dict(b, **e) for b, e in zip(boats, es))
+    e = pd.DataFrame(rows)
+    e["race_key"] = e["date"] + "_" + e["jcd"].astype(str) + "_" + e["rno"].astype(str)
+    e["avg_st"] = .15 + .01 * e["waku"]
+    e["form"] = np.nan
+    e["motor_2r"] = e["motor_2r"].astype(float)
+    # 欠場艇だけ極端なモーター2連率、出走艇には欠損 → 補完値と標準化が2つの前処理で食い違う
+    e.loc[e.index[::7], "motor_2r"] = np.nan
+    k = e.index[(e.waku == 6) & (e.rno == 1)]
+    e.loc[k, ["finish_code", "finish", "motor_2r"]] = ["K0", np.nan, 99.0]
+    model = cp.train(e)
+    st = float(e.avg_st.mean())
+    w, mu, sd, vc, _ = train.fit_kind(e, "pre", st, 1.0, form_mean=None)
+    first = model["first"]
+    np.testing.assert_allclose(first["weights"], w)
+    np.testing.assert_allclose(first["mean"], mu)
+    np.testing.assert_allclose(first["sd"], sd)
+    assert first["features"] == list(mu.index)
+    # 着順別モデルの尺度とは実際に違う（この食い違いを1着側に持ち込まない）
+    i = model["features"].index("motor_2r")
+    assert not np.isclose(model["mean"][i], first["mean"][first["features"].index("motor_2r")])
+    rows_c, _ = cp.complete(e)
+    z, w1, win = cp.first_place(rows_c, first)
+    active = rows_c[~rows_c.finish_code.str.startswith("K")]
+    fill = active[["motor_2r", "boat_2r"]].mean()  # 学習＝この期間なので学習期間の値と一致
+    raw = train.raw_features(rows_c.fillna(fill), "pre", vc, st, form_mean=None)
+    expect = softmax((((raw - mu) / sd).to_numpy().reshape(-1, 6, len(mu))) @ w, axis=1)
+    np.testing.assert_allclose(win, expect)

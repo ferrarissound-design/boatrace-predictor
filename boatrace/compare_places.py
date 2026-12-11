@@ -42,6 +42,13 @@ def inputs(rows, model, kind="pre"):
     return z.to_numpy().reshape(-1, 6, len(z.columns))
 
 
+def first_place(rows, first):
+    """1着モデル自身の前処理での入力・重み・1着確率（本番の model.json と同じ尺度）。"""
+    z = inputs(rows, first, "pre")
+    w = np.asarray(first["weights"])
+    return z, w, softmax(z @ w, axis=1)
+
+
 def fit_places(entries, kind="pre", *, features=None, pair_l2: float | None = PAIR_L2, live_course="waku"):
     """2着・3着の着順別モデルを学習する。"""
     data = with_waku_course(entries) if (kind == "live" and live_course == "waku" and "waku" in entries) else entries
@@ -74,12 +81,15 @@ def fit_places(entries, kind="pre", *, features=None, pair_l2: float | None = PA
 def train(entries, live_course="waku"):
     st = float(entries.avg_st.mean())
     fm = float(entries.form.mean()) if "form" in entries and entries.form.notna().any() else None
-    w, mu1, _, _, n = fit_kind(entries, "pre", st, 1.0, form_mean=fm)
+    w, mu1, sd1, vc1, n = fit_kind(entries, "pre", st, 1.0, form_mean=fm)
     pre_sub = fit_places(entries, "pre", features=PLACE_FEATURES["pre"], pair_l2=PAIR_L2)
-    # 1着確率は既存の1着モデル（2連率なし）のまま比較できるよう末尾を0埋めする
-    pad = len(pre_sub["features"]) - len(mu1)
-    first_w = w.tolist() + [0.0] * pad
-    model = dict(first=first_w, first_races=n, **pre_sub)
+    # 1着確率は既存の1着モデルのまま比べる。着順別モデルとは欠損の補完と標準化の値が違うので、
+    # 1着モデル自身の前処理（欠場を除いた艇の平均で補完、fit_kind の平均・標準偏差）を別に持つ
+    active = entries[~entries["finish_code"].str.startswith("K")]
+    first = dict(weights=np.asarray(w).tolist(), features=list(mu1.index), mean=mu1.tolist(),
+                 sd=sd1.tolist(), venue_course=vc1, st_mean=st, form_mean=fm,
+                 fill={k: float(v) for k, v in active[["motor_2r", "boat_2r"]].mean().items()})
+    model = dict(first=first, first_races=n, **pre_sub)
     model["live"] = fit_places(entries, "live", features=PLACE_FEATURES["live"],
                                pair_l2=PAIR_L2, live_course=live_course)
     return model
@@ -165,12 +175,12 @@ def evaluate_variants(races, rows, order, variants: dict[str, tuple]):
 def compare(races, entries, model, extra_pre: dict | None = None, live_bundle: dict | None = None):
     rows, order = complete(entries)
     x = inputs(rows, model, "pre")
+    z1, w1, win_pre = first_place(rows, model["first"])
     variants = {
-        "harville": (x, model["first"], None, None, None),
-        "conditional": (x, model["first"], model["second"], model["third"], None),
+        "harville": (z1, w1, None, None, None),
+        "conditional": (x, None, model["second"], model["third"], win_pre),
     }
     if extra_pre:
-        win_pre = softmax(x @ np.asarray(model["first"]), axis=1)
         for k, sub in extra_pre.items():
             variants[k] = (inputs(rows, sub, "pre"), None, sub["second"], sub["third"], win_pre)
     n, n_days, metrics, diff_fn = evaluate_variants(races, rows, order, variants)
