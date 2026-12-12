@@ -27,7 +27,7 @@ from . import live
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import read_text
 from .features import update_form_ema, update_st_ema
-from .model import settle
+from .model import settle, winning_payout
 from .parse import parse_b, parse_k
 from .predict import Predictor
 
@@ -157,7 +157,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             # 期待値重視の買い目（直前オッズが取れたレースだけ。[] は見送り）
             value_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
-            pred_pre=dict(at=iso(now), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
+            pred_pre=dict(at=iso(clock()), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
              venues=sorted(by_v.values(), key=lambda v: v["jcd"]))
@@ -293,6 +293,10 @@ def refresh_live(T: dict, pred: Predictor):
         if val is None:
             # 今回オッズを使えなかった時は、前回（締切前）に作った期待値の買い目を残す
             prev = r.get("pred_live") or {}
+            # 選手交代や欠場・復帰の前に算出した期待値は使えない。
+            if subs or any(bool(b.get("scratched")) != used[b["waku"]]["scratched"]
+                           for b in r["boats"]):
+                prev = {}
             val = {k: prev.get(k) for k in VALUE_KEYS}
         for b in boats:
             b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
@@ -389,7 +393,7 @@ def _add(agg: dict, picks: dict, pay: dict, refund: set) -> dict:
     rec = {}
     for bt in BETS:
         rets = [settle(bt, c, pay, refund) for c in picks[bt]]
-        hit = any(settle(bt, c, pay, set()) > 0 for c in picks[bt])
+        hit = any(winning_payout(bt, c, pay) > 0 for c in picks[bt])
         s = agg["bets"][bt]
         s["points"] += len(rets)
         s["hits"] += int(hit)
@@ -405,6 +409,9 @@ def settle_day(P: dict) -> bool:
     if tk is None:
         return False
     races, entries = parse_k(tk, P["date"])
+    if not races or not entries:
+        errors.append(f"{P['date']} の競走成績を解析できませんでした。照合を再試行します")
+        return False
     pay = {(r["jcd"], r["rno"]): r["pay"] for r in races}
     refund, order = {}, {}
     for e in entries:
@@ -433,6 +440,13 @@ def settle_day(P: dict) -> bool:
             pre, lv = r.get("pre"), r.get("live")
         else:  # 旧形式
             pre, lv = (None, r["picks"]) if r.get("live") else (r["picks"], None)
+        # 時刻の記録がない旧形式は従来どおり集計する。
+        if r.get("deadline"):
+            deadline = deadline_of(P["date"], r["deadline"])
+            if r.get("pre_at") and dt.datetime.fromisoformat(r["pre_at"]) >= deadline:
+                pre = None
+            if r.get("live_at") and dt.datetime.fromisoformat(r["live_at"]) >= deadline:
+                lv = None
         vl = r.get("value")
         vdetail = r.get("value_picks")
         if r.get("hold"):
@@ -455,7 +469,7 @@ def settle_day(P: dict) -> bool:
             for x in ("points", "hits", "ret", "n"):
                 day["bets"][bt][x] += fin["bets"][bt][x]
         w1_ret = settle("win", "1", pay[k], ref)
-        w1_hit = int(settle("win", "1", pay[k], set()) > 0)
+        w1_hit = int(winning_payout("win", "1", pay[k]) > 0)
         for agg in (day["waku1"],) + ((day["paired"]["waku1"],) if pre and lv else ()):
             agg["races"] += 1
             agg["hits"] += w1_hit
@@ -481,7 +495,7 @@ def settle_day(P: dict) -> bool:
                 rec["vp"] = {
                     bt: [[x["combo"], x["p"], x["odds"], x["ev"],
                           settle(bt, x["combo"], pay[k], ref),
-                          int(settle(bt, x["combo"], pay[k], set()) > 0)]
+                          int(winning_payout(bt, x["combo"], pay[k]) > 0)]
                          for x in (vdetail.get(bt) or [])]
                     for bt in BETS if vdetail.get(bt)
                 }

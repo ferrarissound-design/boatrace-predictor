@@ -30,7 +30,7 @@ from .config import WORK
 from .features import (FEATURES_BASE, FORM_ALPHA, LABELS, POINTS, finish_points, raw_features,
                        setsu_form, venue_course_table)
 from .features import form_ema as _form_ema
-from .model import fit, picks, settle, to_tensor, win_probs
+from .model import fit, picks, settle, winning_payout, to_tensor, win_probs
 from .train import REFUND_CODES, load, standardize, with_waku_course
 
 WDIR_PRIOR = 300.0      # 風向係数の縮小（風速^2 の仮想合計）
@@ -131,7 +131,7 @@ def score(P, y, keys, pay, refund):
         r = dict(key=key, day=key.split("_")[0], top=float(P[i].max()),
                  hit1=int(P[i].argmax() == y[i]), ll=float(-np.log(P[i, y[i]] + 1e-15)))
         for bt in BETS:
-            r[bt + "_hit"] = int(any(settle(bt, b["combo"], pay[key], set()) > 0 for b in pk[bt]))
+            r[bt + "_hit"] = int(any(winning_payout(bt, b["combo"], pay[key]) > 0 for b in pk[bt]))
             r[bt + "_ret"] = sum(settle(bt, b["combo"], pay[key], refund.get(key, set())) for b in pk[bt])
         rows.append(r)
     return pd.DataFrame(rows)
