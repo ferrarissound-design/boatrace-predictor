@@ -1,5 +1,6 @@
 """条件付きロジット（各艇のスコアをsoftmaxして1着確率）と、Harville方式の組み合わせ確率。"""
 import itertools
+import re
 
 import numpy as np
 from scipy.optimize import minimize
@@ -128,6 +129,15 @@ def settle(bet_type: str, combo: str, pay: dict, refund_boats: set) -> int:
     """100円買った時の払戻（円）。返還艇を含む買い目は100円返還。"""
     if any(int(c) in refund_boats for c in combo.split("-")):
         return 100
+    note = pay.get(bet_type + "_note") or ""
+    if "特払" in note:
+        amount = re.search(r"特払(?:い)?\s*([0-9]+)", note)
+        return int(amount[1]) if amount else 70
+    return winning_payout(bet_type, combo, pay)
+
+
+def winning_payout(bet_type: str, combo: str, pay: dict) -> int:
+    """的中した組番の払戻のみ。返還と特払いは的中に含めない。"""
     for x in pay.get(bet_type, []) or []:
         a, b = x["combo"], combo
         if bet_type == "quinella":

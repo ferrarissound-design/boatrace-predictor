@@ -23,7 +23,7 @@ import pandas as pd
 from .config import DATA, ROOT, VENUES, WORK
 from .features import (FEATURES, LABELS, form_ema, raw_features, racer_st_ema, setsu_form,
                        venue_course_table)
-from .model import fit, picks, settle, to_tensor, win_probs
+from .model import fit, picks, settle, winning_payout, to_tensor, win_probs
 
 REFUND_CODES = ("F", "L", "K")
 
@@ -108,7 +108,7 @@ def evaluate(R, E, kind, w, mu, sd, vc, st_mean, form_mean=None):
             for b in lst:
                 r["points"] += 1
                 r["ret"] += settle(bt, b["combo"], pay[key], refund.get(key, set()))
-            hit = any(settle(bt, b["combo"], pay[key], set()) > 0 for b in lst)
+            hit = any(winning_payout(bt, b["combo"], pay[key]) > 0 for b in lst)
             r["hits"] += int(hit)
     for r in roi.values():
         r["hit_rate"] = r["hits"] / max(r["races"], 1)
