@@ -75,6 +75,12 @@ class Predictor:
         W = mdl["weights"]
         Z = np.column_stack([(X[f].values - W[f]["mean"]) / W[f]["sd"] for f in feats])
         w = np.array([W[f]["w"] for f in feats])
+        # 展示で大きく遅れた場合のみ減点。展示F・欠測には加点しない。
+        if kind == "live" and "ex_st" in df:
+            st = pd.to_numeric(df["ex_st"], errors="coerce")
+            delay = (st - 0.15).clip(0, 0.25).fillna(0).to_numpy()
+            Z = np.column_stack((Z, delay))
+            w = np.append(w, -2.0)
         S = np.full((1, 6), 0.0)
         Mk = np.zeros((1, 6), dtype=bool)
         slots = df["waku"].values - 1
@@ -87,6 +93,8 @@ class Predictor:
         groups = {}
         for k, f in enumerate(feats):
             groups.setdefault(REASON_GROUP.get(f, W[f]["label"]), []).append(k)
+        if len(w) > len(feats):
+            groups["展示スタート"] = [len(feats)]
         reasons = {}
         for i, wk in enumerate(df["waku"]):
             g = sorted(((name, float(contrib[i, ks].sum())) for name, ks in groups.items()),
