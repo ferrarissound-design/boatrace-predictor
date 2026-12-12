@@ -304,7 +304,7 @@ def refresh_live(T: dict, pred: Predictor):
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
-                 pred_live=dict(at=iso(fetched), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
+                 pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1", places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
                                 exhibition=used, weather=info["weather"], **val),
                  **val)
 
