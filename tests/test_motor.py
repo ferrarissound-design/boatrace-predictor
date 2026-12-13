@@ -28,3 +28,101 @@ def test_compare(kind):
     result = compare(r, e, "2025-01-20", kind, course_history(e), table)
     assert result["races"] == 32
     assert len(result["weights"][0]) == (8 if kind == "live" else 7)
+
+
+def test_venue_reset_applies_to_absent_numbers_but_not_other_venues():
+    def day(j, m, d, rate):
+        return dict(jcd=j, motor_no=m, date=f"2026-01-0{d}", motor_2r=rate,
+                    n=2, top2=1, residual=.8, ex=.1, ex_n=2)
+
+    history = pd.DataFrame([day(1, 7, 1, 30), day(2, 7, 1, 30)] +
+                           [day(1, n, 2, 0) for n in range(10, 25)])
+    result = motor.today_table(history, "2026-01-03", [day(1, 7, 3, 20), day(2, 7, 3, 20)])
+    assert (1, 7) not in result
+    assert motor.describe(result[2, 7]) == dict(week=[1, 2], month=[1, 2], trend=None)
+    with pytest.raises(ValueError):
+        motor.today_table(history, "2026-01-02", [day(1, 7, 2, 20)])
+
+
+def test_stronger_racer_gets_less_credit_for_same_finish():
+    _, e = synth(days=2)
+    race = e.iloc[:6].copy()
+    race["motor_no"] = race.waku
+    target = race.index[0]
+    race.loc[target, "nat_win"] = 3.
+    weak = motor.daily_stats(race)
+    race.loc[target, "nat_win"] = 8.
+    strong = motor.daily_stats(race)
+    assert weak.residual.iloc[0] > strong.residual.iloc[0]
+    assert strong.residual.sum() == pytest.approx(0)
+
+
+def test_cache_only_and_no_same_day_leak(env, monkeypatch):
+    from boatrace import daily, download, parse
+    from conftest import DATE, at, program, results
+
+    monkeypatch.setattr(download, "lzh_path", lambda kind, day: env.data / f"{kind}{day}")
+    for date in ("2026-12-05", DATE):
+        for k in ("B", "K"):
+            (env.data / f"{k}{date}").touch()
+    calls = []
+    def read(k, d):
+        calls.append(str(d))
+        return "cached"
+    monkeypatch.setattr(download, "read_text", read)
+    monkeypatch.setattr(parse, "parse_b", lambda _, date: program(date))
+    def finish(_, date):
+        races, rows = results(date)
+        for row in rows:
+            row.update(course=row["waku"], exhibition=6.8, motor_no=10+row["waku"], boat_no=1)
+        return races, rows
+    monkeypatch.setattr(parse, "parse_k", finish)
+    today = daily.run(at("07:00"))
+    assert not daily.errors and not daily.warnings
+    boat = today["venues"][0]["races"][0]["boats"][0]
+    assert boat["motor_form"]["week"] == [3, 3]
+    daily.run(at("07:15"))
+    assert calls == ["2026-12-05"] * 2
+
+
+def test_deployed_motor_stages_and_missing_history():
+    from boatrace.predict import Predictor
+    from conftest import boat
+
+    pred = Predictor()
+    if pred.motor_model is None:
+        pytest.skip("基準モデル更新後は補正を停止")
+    boats = [dict(boat(i), exhibition=6.8, course=i) for i in [6, 5, 4, 2, 1]]
+    for kind in ("pre", "live"):
+        pred.motors = None
+        base = pred.race(boats, 4, kind)
+        pred.motors = {(3, 11): dict(motor_adj30=1.)}
+        assert pred.race(boats, 4, kind)["p"] == base["p"]
+        pred.motors = {(4, 11): dict(motor_adj30=1.)}
+        updated = pred.race(boats, 4, kind)
+        assert updated["motor_model"] == pred.motor_id
+        assert updated["p"][0] > base["p"][0] and updated["p"][2] == 0
+        assert updated["p"] == pred.race(boats[::-1], 4, kind)["p"]
+        def conditional(res):
+            markets, p = res["markets"]
+            return markets[0][1, 0] / p[1]
+        if kind == "live":
+            assert conditional(updated) == pytest.approx(conditional(base))
+        else:
+            assert conditional(updated) > conditional(base)
+
+
+def test_no_leakage_and_online_equivalence():
+    _, e = synth(days=12)
+    e["motor_no"] = e.waku
+    today = e.date.max()
+    earlier = motor.daily_stats(e[e.date < today])
+    rows = e[e.date == today]
+    table = motor.today_table(earlier, today, rows.to_dict("records"))
+    changed = e.copy()
+    changed.loc[rows.index, ["finish", "exhibition", "course"]] = [1, 7.5, 5]
+    offline, _ = motor.windows(motor.daily_stats(changed))
+    for row in offline[offline.date == today].to_dict("records"):
+        online = table[row["jcd"], row["motor_no"]]
+        for k in motor.FEATURES:
+            assert online[k] == pytest.approx(row[k])

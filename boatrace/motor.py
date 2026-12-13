@@ -1,4 +1,6 @@
 """モーターの直近成績。予想日の着順・実進入は使用しない。"""
+import datetime as dt
+
 import numpy as np
 import pandas as pd
 
@@ -48,13 +50,17 @@ def windows(days):
     sums = np.vstack((np.zeros(len(SUMS)), values.cumsum(axis=0)))
     starts = np.maximum.accumulate(np.where(group.ne(group.shift()), np.arange(len(d)), 0))
     timeline = group.to_numpy() * (int(np.ptp(dates)) + 32) + dates
+
     def total(n):
         left = np.maximum(starts, np.searchsorted(timeline, timeline - n))
         return pd.DataFrame(sums[:-1] - sums[left], columns=SUMS)
+
     week, month = total(7), total(30)
     older = month - week
     out = d[KEY].copy()
     for k, a in ((7, week), (30, month)):
+        out[f"starts{k}"] = a.n.astype(int)
+        out[f"hits{k}"] = a.top2.astype(int)
         out[f"motor_top{k}"] = (a.top2 - a.n / 3) / (a.n + 5)
         out[f"motor_adj{k}"] = a.residual / (a.n + 5)
         out[f"motor_ex{k}"] = a.ex / (a.ex_n + 5)
@@ -71,3 +77,69 @@ def with_exhibition(history, rows):
     ex = rows.exhibition.where(rows.exhibition.between(6, 8))
     advantage = (ex.groupby(rows.race_key).transform("mean") - ex).fillna(0)
     return history.assign(motor_ex_interaction=history.motor_adj30 * advantage)
+
+
+def cached_days(cache, date):
+    """前日までの取得済みB・Kの組だけを使い、直近30日の日別集計を再利用する。"""
+    from .download import lzh_path, read_text
+    from .parse import parse_b, parse_k
+
+    path = cache / "motor_days.parquet"
+    end = dt.date.fromisoformat(date)
+    start = end - dt.timedelta(days=30)
+    parts, known = [], set()
+    if path.is_file():
+        days = pd.read_parquet(path)
+        days = days[(days.date >= start.isoformat()) & (days.date < date)]
+        parts.append(days)
+        known.update(days.date)
+    for i in range(30):
+        d = start + dt.timedelta(days=i)
+        if d.isoformat() in known or not all(lzh_path(k, d).is_file() for k in ("B", "K")):
+            continue
+        _, boats = parse_b(read_text("B", d), d.isoformat())
+        _, finishes = parse_k(read_text("K", d), d.isoformat())
+        if boats and finishes:
+            rows = pd.DataFrame(boats).merge(pd.DataFrame(finishes).drop(columns=["motor_no", "boat_no"]),
+                                              on=["date", "jcd", "rno", "waku", "toban"])
+            parts.append(daily_stats(rows))
+    if not parts:
+        return None
+    result = pd.concat(parts, ignore_index=True)
+    if set(result.date) - known:
+        cache.mkdir(parents=True, exist_ok=True)
+        result.to_parquet(path, index=False)
+    return result
+
+
+def today_table(history, date, entries):
+    """番組表にある場・番号だけに対して計算する。"""
+    if history is None or history.empty or not entries:
+        return {}
+    if history.date.max() >= date:
+        raise ValueError("モーター成績に当日以降のデータがあります")
+    current = pd.DataFrame(entries)[["jcd", "motor_no", "motor_2r"]].assign(date=date)
+    current = current[current.motor_no.gt(0)].drop_duplicates(KEY)
+    current[SUMS] = 0.
+    table, _ = windows(pd.concat([history, current], ignore_index=True))
+    today = table[(table.date == date) & (table.starts30 > 0)]
+    return {(r["jcd"], r["motor_no"]): r for r in today.to_dict("records")}
+
+
+def describe(stats):
+    if not stats:
+        return None
+    return dict(week=[stats["hits7"], stats["starts7"]], month=[stats["hits30"], stats["starts30"]],
+                trend=round(stats["motor_trend"], 2) if stats["starts7"] >= 2
+                and stats["starts30"] - stats["starts7"] >= 2 else None)
+
+
+def corrections(df, table, model, kind):
+    """各艇の1着への寄与と2・3着スコアの補正量。未観測艇はゼロ。"""
+    history = pd.DataFrame([table.get((j, m), {}) for j, m in zip(df.jcd, df.motor_no)],
+                           index=df.index, columns=FEATURES, dtype=float).fillna(0.)
+    if kind == "live":
+        history = with_exhibition(history, df)
+    weights = np.asarray(model["weights"])
+    x = history[model["features"]].to_numpy()
+    return x @ weights[0], x @ weights[1:].T if len(weights) == 3 else None

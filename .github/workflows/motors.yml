@@ -1,8 +1,5 @@
 name: Compare motors
 on:
-  push:
-    branches: ["improve/motor-form"]
-    paths: ["boatrace/compare_motor.py", ".github/workflows/motors.yml"]
   workflow_dispatch:
 
 permissions:
@@ -51,5 +48,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: motor-report
-          path: work/motor_*.json
+          path: work/motor_report.json
           if-no-files-found: error

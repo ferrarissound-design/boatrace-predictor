@@ -43,6 +43,7 @@ def fit_delta(scores, x, order, rank, stage):
     if stage and "pair_bias" in stage:
         scores += np.asarray(stage["pair_bias"])[order[:, 0], order[:, 1]]
     target = order[:, rank]
+
     def objective(w):
         s = scores + x @ w
         loss = (logsumexp(s, axis=1) - s[ids, target]).sum()
@@ -92,6 +93,7 @@ def compare(races, entries, split, kind, hist, table):
         coefs.append(fit_delta(offset, x / sd, order, rank, stage) / sd)
     rows, order, scores, z, x, _ = build(va)
     old, new = softmax(scores, axis=1), softmax(scores + x @ coefs[0], axis=1)
+
     def variant(k):
         return (np.concatenate([z, x], axis=2), None,
                 dict(second, weights=second["weights"] + coefs[1].tolist()),
@@ -123,5 +125,3 @@ if __name__ == "__main__":
         report[kind] = compare(races, entries, split, kind, hist, table)
         print(kind, report[kind], flush=True)
     (WORK / "motor_report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    last = (pd.Timestamp(report["end"]) - pd.Timedelta(days=29)).date().isoformat()
-    daily[daily.date >= last].to_json(WORK / "motor_seed.json", orient="records")

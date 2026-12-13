@@ -187,6 +187,22 @@ function valueLabel(r, done = false) {
 }
 
 // ---------------------------------------------------------------- レース詳細
+function motorCard(boats) {
+  const active = boats.filter(b => !b.scratched);
+  if (!active.some(b => b.motor_form)) return "";
+  const rate = pair => pair?.[1] ? `${pct(pair[0] / pair[1], 0)}<br><span class="sub">${pair[0]}/${pair[1]}走</span>` : "－";
+  return `<details class="card"><summary>モーターの直近成績</summary>
+    <table class="boats"><thead><tr><th>枠</th><th>番号</th><th class="num">7日</th><th class="num">30日</th><th class="num">機力の変化</th></tr></thead>
+    <tbody>${active.map(b => {
+      const m = b.motor_form, t = m?.trend;
+      const change = t == null ? "－" : `${t > 0 ? "+" : ""}${t.toFixed(2)}`;
+      return `<tr><td>${waku(b.waku)}</td><td>${esc(b.motor_no)}</td><td class="num">${rate(m?.week)}</td>
+        <td class="num">${rate(m?.month)}</td><td class="num">${change}</td></tr>`;
+    }).join("")}</tbody></table>
+    <div class="sub">前日までに集計できた完走分の2連率と、2着以内の回数／出走数。交換時期は推定です。<br>
+    機力の変化は選手の全国勝率と進入を考慮した着順の伸びを、直近7日とその前の23日で比較した推定値です。プラスは上向き。どちらかが2走未満なら「－」です。</div></details>`;
+}
+
 function renderRace(jcd, rno) {
   setNav("");
   const v = TODAY && TODAY.venues.find((x) => x.jcd === +jcd);
@@ -245,6 +261,7 @@ function renderRace(jcd, rno) {
       <tr><td></td><td colspan="5" class="reasons">${!r.hold && b.reasons.length ? "根拠: " + b.reasons.map((x) => esc(x.f)).join("・") : ""}</td></tr>`;
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
+  h += motorCard(boats);
   h += modeSwitch();
   const list = (bt, items) => {
     const comp = items.length > 1 && items.every((x) => x.odds > 0)
