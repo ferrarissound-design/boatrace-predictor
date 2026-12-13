@@ -2,11 +2,11 @@
 
 1回の実行でやること:
   1. 日付が変わっていたら、前日の予想を pending/ に退避する
-  2. 今日の番組表がまだ正しく取れていなければ取りに行き、朝の予想を作る。
+  2. pending/ の日について競走成績が出ていれば照合して history/YYYY-MM.json に記録し、
+     選手の平均ST・調子・コース成績を更新する
+  3. 今日の番組表がまだ正しく取れていなければ取りに行き、朝の予想を作る。
      取れなかった時は理由（公開待ち・通信エラー・解析エラー・開催なし）を記録し、
      次の実行でまた取りに行く。前に取れたデータは空で上書きしない
-  3. pending/ の日について競走成績が出ていれば照合して history/YYYY-MM.json に記録し、
-     選手の平均STを更新する
   4. 締切前のレースの直前情報を取り、出揃っていれば直前予想を作る。
      朝の予想は上書きせず、両方を残す。締切後に取った情報は使わない。
      選手交代があれば出走表から交代後の選手のデータを取り直し、取れなければ予想を保留する
@@ -25,7 +25,8 @@ import traceback
 
 from . import live, returns
 from .config import CACHE, DATA, JST, VENUES, WORK
-from .download import read_text
+from .download import lzh_path, read_text
+from .morning import add_results
 from .features import update_form_ema, update_st_ema
 from .model import settle, winning_payout
 from .parse import parse_b, parse_k
@@ -114,6 +115,24 @@ def status_of(T: dict | None) -> str | None:
 
 
 # ------------------------------------------------------------- 朝の予想
+def catch_up_courses(state, date):
+    """前日までの手元のKだけで学習終了後の不足分を補う。"""
+    day = dt.date.fromisoformat(state["through"]) + dt.timedelta(days=1)
+    seen = set(state["days"])
+    if any(d >= date for d in seen) or state["through"] >= date:
+        raise ValueError("当日以降のコース成績は使えません")
+    while day.isoformat() < date:
+        if day.isoformat() not in seen and lzh_path("K", day).is_file():
+            text = read_text("K", day)
+            if text:
+                _, entries = parse_k(text, day.isoformat())
+                if entries:
+                    add_results(state, day.isoformat(), entries)
+        day += dt.timedelta(days=1)
+    if len(state["days"]) > len(seen):
+        jsave(DATA / "racer_course.json", state)
+
+
 def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | None, str, str | None]:
     """戻り値: (today, 状態, 詳細)。状態が OK 以外なら today は None。"""
     try:
@@ -137,6 +156,8 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             raise ValueError("レースが1つも読めない")
     except Exception as e:
         return None, PARSE_ERROR, f"番組表の解析に失敗: {e}"
+    if pred.morning:
+        catch_up_courses(pred.morning.state, date)
     by_v = {}
     for r in races:
         boats = [{k: e.get(k) for k in BOAT_KEYS} for e in entries
@@ -157,7 +178,8 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             # 期待値重視の買い目（直前オッズが取れたレースだけ。[] は見送り）
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
-            pred_pre=dict(at=iso(clock()), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
+            pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
+                          places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
              venues=sorted(by_v.values(), key=lambda v: v["jcd"]))
@@ -523,6 +545,11 @@ def settle_day(P: dict) -> bool:
         day["list"].append(rec)
     H["days"][P["date"]] = day  # 同じ日をもう一度照合しても上書きになる（二重計上しない）
     jsave(month_p, H)
+    course_path = DATA / "racer_course.json"
+    if course_path.exists():
+        state = jload(course_path)
+        add_results(state, P["date"], entries)
+        jsave(course_path, state)
     # 平均STと直近の調子の更新（その日の成績を1回だけ反映）
     st_p = DATA / "racer_st.json"
     st = jload(st_p)
@@ -613,13 +640,22 @@ def run(now_override: dt.datetime | None = None) -> dict:
     try:
         if os.environ.get("GITHUB_ACTIONS") == "true":  # 手元の3年分のキャッシュは消さない
             prune_cache(now.date())
-        pred = Predictor()
         # 1. 前日分を照合待ちへ（1回だけ）
         if T is not None and T["date"] != target and status_of(T) == OK \
                 and T.get("venues") and not T.get("archived"):
             jsave(DATA / "pending" / f"{T['date']}.json", compact(T))
             T["archived"] = True
-        # 2. 今日の番組表（正しく取れるまで毎回）
+        # 2. 朝予想の前に前日までの成績を反映する
+        for p in sorted((DATA / "pending").glob("*.json")) if (DATA / "pending").exists() else []:
+            P = jload(p)
+            if P["date"] >= target:
+                continue
+            if settle_day(P):
+                p.unlink()
+            elif dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
+                errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
+        pred = Predictor()
+        # 3. 今日の番組表（正しく取れるまで毎回）
         if T is None or T["date"] != target or status_of(T) != OK:
             newT, st, detail = build_today(target, pred, now)
             if st == OK:
@@ -635,16 +671,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
                 T.update(status=st, status_detail=detail)
         T["target_date"] = target
         T["stale"] = T["date"] != target
-        # 3. 照合待ちの日
-        for p in sorted((DATA / "pending").glob("*.json")) if (DATA / "pending").exists() else []:
-            P = jload(p)
-            if settle_day(P):
-                p.unlink()
-            elif dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
-                errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
         # 4, 5. 当日の直前予想と結果
         if T["date"] == target and status_of(T) == OK:
-            pred = Predictor()  # 平均STが更新されたかもしれないので読み直す
             backfill_setsu(T, pred)
             refresh_live(T, pred)
             refresh_results(T)

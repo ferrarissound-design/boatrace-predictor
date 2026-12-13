@@ -6,12 +6,14 @@ import numpy as np
 import pandas as pd
 
 from .config import DATA
-from .features import raw_features
+from .features import LABELS, raw_features
+from .morning import Morning
 from .places import probabilities, joint_markets
 from .model import harville, picks, softmax_masked, value_picks
 
 # 根拠の表示でまとめる特徴量
 REASON_GROUP = {
+    **{f: "選手のコース別成績" for f in ("course_runs", "course_win", "course_top2")},
     **{f"c{k}": "コース（この場の1着率込み）" for k in range(2, 7)},
     "vc": "コース（この場の1着率込み）",
     "A1": "級別", "A2": "級別", "B2": "級別",
@@ -30,6 +32,10 @@ class Predictor:
         self.m = json.loads((DATA / "model.json").read_text())
         # 予想を記録する時のモデルの版（学習した日時）
         self.version = self.m.get("version") or self.m.get("created")
+        self.morning = None
+        path = DATA / "gbm_pre.json"
+        if path.exists():
+            self.morning = Morning(path, json.loads((DATA / "racer_course.json").read_text()))
         path = DATA / "places_model.json"
         self.places = None
         self.places_id = None
@@ -69,31 +75,36 @@ class Predictor:
         df["wind"] = (weather or {}).get("wind")
         df["wave"] = (weather or {}).get("wave")  # cm（成績ファイルと同じ単位）
         df[["wind", "wave"]] = df[["wind", "wave"]].astype(float)
-        feats = mdl["features"]
-        X = raw_features(df, kind, mdl["venue_course"], self.m["st_mean"], features=feats,
-                         form_mean=self.m.get("form_mean"))
-        W = mdl["weights"]
-        Z = np.column_stack([(X[f].values - W[f]["mean"]) / W[f]["sd"] for f in feats])
-        w = np.array([W[f]["w"] for f in feats])
-        # 展示で大きく遅れた場合のみ減点。展示F・欠測には加点しない。
-        if kind == "live" and "ex_st" in df:
-            st = pd.to_numeric(df["ex_st"], errors="coerce")
-            delay = (st - 0.15).clip(0, 0.25).fillna(0).to_numpy()
-            Z = np.column_stack((Z, delay))
-            w = np.append(w, -2.0)
+        if kind == "pre" and self.morning:
+            feats = self.morning.model["features"]
+            effects = self.morning.contributions(df)
+        else:
+            feats = mdl["features"]
+            X = raw_features(df, kind, mdl["venue_course"], self.m["st_mean"], features=feats,
+                             form_mean=self.m.get("form_mean"))
+            W = mdl["weights"]
+            Z = np.column_stack([(X[f].values - W[f]["mean"]) / W[f]["sd"] for f in feats])
+            w = np.array([W[f]["w"] for f in feats])
+            # 展示で大きく遅れた場合のみ減点。展示F・欠測には加点しない。
+            if kind == "live" and "ex_st" in df:
+                st = pd.to_numeric(df["ex_st"], errors="coerce")
+                delay = (st - 0.15).clip(0, 0.25).fillna(0).to_numpy()
+                Z = np.column_stack((Z, delay))
+                w = np.append(w, -2.0)
+            effects = Z * w
         S = np.full((1, 6), 0.0)
         Mk = np.zeros((1, 6), dtype=bool)
         slots = df["waku"].values - 1
-        S[0, slots] = Z @ w
+        S[0, slots] = effects.sum(axis=1)
         Mk[0, slots] = True
         p = softmax_masked(S, Mk)[0]
-        # 根拠: 各艇について「レース平均との差 × 重み」を関係する特徴量ごとにまとめ、
+        # 根拠: 各艇について「寄与度のレース平均との差」を関係する特徴量ごとにまとめ、
         # 大きい順に上位3つ
-        contrib = (Z - Z.mean(axis=0)) * w
+        contrib = effects - effects.mean(axis=0)
         groups = {}
         for k, f in enumerate(feats):
-            groups.setdefault(REASON_GROUP.get(f, W[f]["label"]), []).append(k)
-        if len(w) > len(feats):
+            groups.setdefault(REASON_GROUP.get(f, LABELS.get(f, f)), []).append(k)
+        if effects.shape[1] > len(feats):
             groups["展示スタート"] = [len(feats)]
         reasons = {}
         for i, wk in enumerate(df["waku"]):
