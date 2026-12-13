@@ -10,7 +10,7 @@ from scripts.replay_start import snapshot
 
 
 def replay(rev, today):
-    pred = Predictor()
+    pred = Predictor(live_boost=False)
     for key in ("st", "form"):
         data = snapshot(rev, "racer_" + key)
         if data["as_of"] >= today["date"]:

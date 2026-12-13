@@ -41,12 +41,15 @@ class Morning:
         raw = raw_features(df.fillna(fill), "pre", m["venue_course"], m["st_mean"],
                            features=FEATURES["pre"], form_mean=m["form_mean"])
         if m["name"] == "gbm_course":
-            totals = self.state["totals"]
-            n, wins, top2 = np.array([totals.get(f"{t}-{w}", [0, 0, 0])
-                                       for t, w in zip(df.toban, df.waku)]).T
-            raw["course_runs"] = np.log1p(n)
-            raw["course_win"] = (wins + 20/6) / (n + 20)
-            raw["course_top2"] = (top2 + 20/3) / (n + 20)
+            raw = raw.join(course_features(df, self.state))
         z = (raw[m["features"]] - pd.Series(m["mean"])) / pd.Series(m["sd"])
         # SHAP寄与度の総和は生スコア。全艇共通の切片はsoftmaxで相殺される。
         return self.tree.predict(z[m["features"]].to_numpy(), pred_contrib=True, num_threads=1)[:, :-1]
+
+def course_features(df, state):
+    """朝・直前とも選手の前日までの成績を枠番で引く。"""
+    totals = state["totals"]
+    n, wins, top2 = np.array([totals.get(f"{t}-{w}", [0, 0, 0])
+                               for t, w in zip(df.toban, df.waku)]).T
+    return pd.DataFrame(dict(course_runs=np.log1p(n), course_win=(wins + 20/6) / (n + 20),
+                             course_top2=(top2 + 20/3) / (n + 20)), index=df.index)

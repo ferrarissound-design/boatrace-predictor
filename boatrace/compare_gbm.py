@@ -33,15 +33,16 @@ def course_history(entries):
                              course_top2=(past.top2 + 20/3) / (n + 20)))
 
 
-def train_tree(x, mask, y, rounds):
+def train_tree(x, mask, y, rounds, offset=None):
     """レース内softmaxの負の対数尤度を最適化。欠場艇は学習行に含めない。"""
     import lightgbm as lgb
 
     labels = (np.arange(6) == y[:, None])[mask].astype(float)
     scores = np.zeros(mask.shape)
+    initial = 0. if offset is None else offset[mask]
 
     def objective(raw, data):
-        scores[mask] = raw
+        scores[mask] = raw + initial
         p = softmax_masked(scores, mask)[mask]
         return p - labels, np.maximum(p * (1 - p), 1e-6)
 

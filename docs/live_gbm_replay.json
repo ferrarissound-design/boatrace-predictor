@@ -1,0 +1,42 @@
+{
+  "base": {
+    "win": 363,
+    "place": 454,
+    "exacta": 332,
+    "quinella": 415,
+    "trifecta": 252,
+    "races": 587,
+    "first_loss": 1.1034820637359348,
+    "third_loss": 3.642876411686613
+  },
+  "new": {
+    "win": 365,
+    "place": 449,
+    "exacta": 334,
+    "quinella": 420,
+    "trifecta": 255,
+    "races": 587,
+    "first_loss": 1.0978980975880597,
+    "third_loss": 3.6234879908698225
+  },
+  "odds_base": {
+    "win": 218,
+    "place": 258,
+    "exacta": 189,
+    "quinella": 237,
+    "trifecta": 151,
+    "races": 314,
+    "first_loss": 1.0027658776331978,
+    "third_loss": 3.519793130803527
+  },
+  "odds_new": {
+    "win": 220,
+    "place": 257,
+    "exacta": 189,
+    "quinella": 237,
+    "trifecta": 152,
+    "races": 314,
+    "first_loss": 0.9887508325005082,
+    "third_loss": 3.4897706556645405
+  }
+}
