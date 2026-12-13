@@ -147,6 +147,12 @@ test("成績に的中重視と期待値重視の比較を出す",()=>{
     paired_value:{races:2,live:agg(2,0,{points:2,hits:1,ret:150,n:2}),value:agg(2,1,{points:1,hits:1,ret:450,n:1})}};
   const html=run(`statsHTML([{month:"2026-12",days:{"2026-12-08":${JSON.stringify(d)}}}])`);
   assert.match(html,/的中重視 vs 期待値重視/);
+  assert.doesNotMatch(html,/回収率重視の記録/);
+  d.pred_return = agg(2,1,{points:1,hits:1,ret:230,n:1});
+  d.return_baseline = d.pred_value;
+  const comparison = run(`block("テスト", [${JSON.stringify(d)}])`);
+  assert.match(comparison,/回収率重視 1点・回収率230\.0%/);
+  assert.match(comparison,/期待値重視 1点・回収率450\.0%/);
   assert.match(html,/見送り1/);
   assert.match(html,/450\.0%/);   // 期待値重視の単勝回収率
   assert.match(html,/1R買い/);
@@ -212,4 +218,18 @@ test("成績に vp 詳細がある日は期待値120%+の集計も出す",()=>{
   const html=run(`statsHTML([{month:"2026-12",days:{"2026-12-09":${JSON.stringify(d)}}}])`);
   assert.match(html,/期待値120%\+/);
   assert.match(html,/300\.0%/);   // 1.25 の1Rだけ買い、300円払戻 → 回収率300%
+});
+
+test("回収率重視は補正後の候補・的中だけを表示し、未記録と見送りを区別する",()=>{
+  const {run}=screen(null,{localStorage:{getItem:()=>"return"}});
+  run(`var r={live:true,value_picks:{},return_picks:{win:[{combo:"1",p:.2,odds:8,adjusted_odds:6,ev:1.2}]},
+    result:{order:"1-2-3",hits_value:{win:false},hits_return:{win:true}}}`);
+  assert.match(run("modeSwitch()"),/data-mode="return" class="on"/);
+  assert.match(run("valueSection(r)"),/8.0倍 → 6.00倍/);
+  assert.match(run("hitMark(r)"),/単勝○/);
+  assert.equal(run("hasPick(r)"),true);
+  assert.match(run("r.return_picks={};valueSection(r)"),/すべて見送り/);
+  assert.equal(run("hasPick(r)"),false);
+  assert.match(run("delete r.return_picks;valueSection(r)"),/補正の記録がありません/);
+  assert.match(run('MODE="value";valueSection(r)'),/期待値重視の買い目/);
 });

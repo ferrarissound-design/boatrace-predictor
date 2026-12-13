@@ -33,17 +33,18 @@ function deadlineDate(date, hhmm) {
   return new Date(`${date}T${String(h % 24).padStart(2, "0")}:${String(m).padStart(2, "0")}:00+09:00`).getTime() + Math.floor(h / 24) * 864e5;
 }
 
-// ---------------------------------------------------------------- 買い目の方針（的中重視／期待値重視）
+// ---------------------------------------------------------------- 買い目の方針（的中重視／期待値重視／回収率重視）
 const MODE_KEY = "betMode";
 const STEADY_P = 0.7; // 1着予測がこれ以上なら「堅実」
+const validMode = (m) => ["value", "return"].includes(m) ? m : "hit";
 function loadMode() {
-  try { return typeof localStorage !== "undefined" && localStorage.getItem(MODE_KEY) === "value" ? "value" : "hit"; }
+  try { return validMode(localStorage.getItem(MODE_KEY)); }
   catch { return "hit"; }
 }
 let MODE = loadMode();
 let FILTER = "all";
 function setMode(m) {
-  MODE = m === "value" ? "value" : "hit";
+  MODE = validMode(m);
   try { if (typeof localStorage !== "undefined") localStorage.setItem(MODE_KEY, MODE); } catch { /* 保存できなくても切り替えはする */ }
   renderToday();
 }
@@ -53,15 +54,15 @@ function setFilter(f) {
 }
 function modeSwitch() {
   const b = (m, label) => `<button type="button" data-mode="${m}" class="${MODE === m ? "on" : ""}" aria-pressed="${MODE === m}">${label}</button>`;
-  return `<div class="mode" role="group" aria-label="買い目の方針">${b("hit", "的中重視")}${b("value", "期待値重視")}</div>`;
+  return `<div class="mode" role="group" aria-label="買い目の方針">${b("hit", "的中重視")}${b("value", "期待値重視")}${b("return", "回収率重視")}</div>`;
 }
 const topP = (r) => Math.max(0, ...r.boats.map((b) => b.p || 0));
 const isSteady = (r) => !r.hold && topP(r) >= STEADY_P;
 // 期待値重視の買い目（直前オッズが取れたレースだけ。null=まだ無い、全券種が空=見送り）
-const valueOf = (r) => (r.hold ? null : r.value_picks ?? null);
+const valueOf = (r) => (r.hold ? null : (MODE === "return" ? r.return_picks : r.value_picks) ?? null);
 const valueList = (vp) => Object.keys(BET_NAMES).flatMap((k) => (vp[k] || []).map((x) => ({ ...x, bt: k })));
 const bestValue = (vp) => valueList(vp).reduce((m, x) => (!m || x.ev > m.ev ? x : m), null);
-const hasPick = (r) => (MODE === "value" ? !!bestValue(valueOf(r) || {}) : isSteady(r));
+const hasPick = (r) => (MODE !== "hit" ? !!bestValue(valueOf(r) || {}) : isSteady(r));
 const matchFilter = (r, done) => (
   FILTER === "open" ? !done :
   FILTER === "live" ? (!!r.live && !r.hold) :
@@ -71,7 +72,7 @@ function filterBar(all, now) {
   const nOpen = all.filter((x) => x.t > now).length;
   const nLive = all.filter((x) => x.r.live && !x.r.hold).length;
   const nPick = all.filter((x) => hasPick(x.r)).length;
-  const pickLabel = MODE === "value" ? "妙味あり" : "堅実";
+  const pickLabel = MODE === "return" ? "候補あり" : MODE !== "hit" ? "妙味あり" : "堅実";
   const chip = (f, label) => `<button type="button" data-filter="${f}" class="chip ${FILTER === f ? "on" : ""}" aria-pressed="${FILTER === f}">${label}</button>`;
   return `<div class="filters" role="group" aria-label="レースの絞り込み">${chip("all", `すべて ${all.length}`)}${chip("open", `未締切 ${nOpen}`)}${chip("live", `直前済 ${nLive}`)}${chip("pick", `${pickLabel} ${nPick}`)}</div>`;
 }
@@ -84,8 +85,8 @@ function setNav(name) {
 
 function hitMark(r) {
   if (!r.result) return "";
-  if (MODE === "value") {
-    const vp = valueOf(r), h = r.result.hits_value;
+  if (MODE !== "hit") {
+    const vp = valueOf(r), h = (MODE === "return" ? r.result.hits_return : r.result.hits_value);
     if (!vp || !h) return combo(r.result.order);
     const bts = Object.keys(BET_NAMES).filter((k) => (vp[k] || []).length);
     if (!bts.length) return `${combo(r.result.order)}<br><span class="sub">見送り</span>`;
@@ -131,7 +132,7 @@ function renderHome() {
     const soon = !done && t - now < 30 * 60e3;
     const pk = r.hold
       ? '<span class="tag hold">予想保留</span> <span class="sub">選手交代</span>'
-      : MODE === "value" ? valueLabel(r, done) : hitLabel(r);
+      : MODE !== "hit" ? valueLabel(r, done) : hitLabel(r);
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}</span>
@@ -178,10 +179,11 @@ function hitLabel(r) {
 // 一覧の1行に出す予想（期待値重視）: 期待値が一番高い買い目、無ければ見送り
 function valueLabel(r, done = false) {
   const vp = valueOf(r);
+  if (!vp && MODE === "return" && r.value_picks) return '<span class="sub">補正記録なし</span>';
   if (!vp) return `<span class="sub">${done ? "期待値の記録なし" : r.live ? "オッズ未取得" : "直前オッズ待ち"}</span>`;
   const best = bestValue(vp);
   if (!best) return '<span class="tag skip">妙味なし（見送り）</span>';
-  return `<span class="tag ev">期待値${evPct(best.ev)}</span> ${BET_NAMES[best.bt]} ${combo(best.combo)}`;
+  return `<span class="tag ev">${MODE === "return" ? "補正後" : "期待値"}${evPct(best.ev)}</span> ${BET_NAMES[best.bt]} ${combo(best.combo)}`;
 }
 
 // ---------------------------------------------------------------- レース詳細
@@ -262,7 +264,7 @@ function renderRace(jcd, rno) {
     $app.innerHTML = h;
     return;
   }
-  if (MODE === "value") {
+  if (MODE !== "hit") {
     const vh = valueSection(r);
     h += vh;
     if (valueOf(r)) {
@@ -271,7 +273,7 @@ function renderRace(jcd, rno) {
       return;
     }
   }
-  h += `<h2>${MODE === "value" ? "参考: 的中重視の買い目" : "おすすめ（確率の高い順）"}${r.live ? "・直前予想" : "・朝の予想"}</h2><div class="picks">
+  h += `<h2>${MODE !== "hit" ? "参考: 的中重視の買い目" : "おすすめ（確率の高い順）"}${r.live ? "・直前予想" : "・朝の予想"}</h2><div class="picks">
     ${list("win", r.picks.win)}${list("place", r.picks.place)}
     ${list("exacta", r.picks.exacta)}${list("quinella", r.picks.quinella)}</div>
     <div class="picks" style="margin-top:8px">${list("trifecta", r.picks.trifecta)}
@@ -287,26 +289,32 @@ function renderRace(jcd, rno) {
 
 // 期待値重視の買い目（期待値 = 予測確率 × 直前オッズ）
 function valueSection(r) {
+  const adjusted = MODE === "return";
+  const title = adjusted ? "回収率重視" : "期待値重視";
   const vp = valueOf(r);
   if (!vp) {
-    return `<h2>期待値重視</h2><div class="card sub">直前オッズはまだありません。展示が終わったレースから、締切までの更新で取得します。</div>`;
+    if (adjusted && r.value_picks) return `<h2>${title}</h2><div class="card sub">このレースには補正の記録がありません。</div>`;
+    return `<h2>${title}</h2><div class="card sub">直前オッズはまだありません。展示が終わったレースから、締切までの更新で取得します。</div>`;
   }
-  const hv = r.result && r.result.hits_value;
+  const hv = r.result && (MODE === "return" ? r.result.hits_return : r.result.hits_value);
   const card = (bt) => {
     const items = vp[bt] || [];
     const mark = hv && items.length ? (hv[bt] ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "";
     return `<div class="card"><h3>${BET_NAMES[bt]}${mark}</h3>${items.length
-      ? items.map((x) => `<div class="pick"><span class="c">${combo(x.combo)}</span><span class="vp"><span class="sub">${x.odds.toFixed(1)}倍・${pct(x.p)}</span> <b>${evPct(x.ev)}</b></span></div>`).join("")
+      ? items.map((x) => `<div class="pick"><span class="c">${combo(x.combo)}</span><span class="vp"><span class="sub">${x.odds.toFixed(1)}倍${adjusted ? ` → ${x.adjusted_odds.toFixed(2)}倍<br>` : "・"}${pct(x.p)}</span> <b>${evPct(x.ev)}</b></span></div>`).join("")
       : '<div class="sub">妙味なし（見送り）</div>'}</div>`;
   };
   const best = bestValue(vp);
-  return `<h2>期待値重視の買い目${best ? `（最大 期待値${evPct(best.ev)}）` : "（すべて見送り）"}</h2>
+  return `<h2>${title}の買い目${best ? `（最大 ${adjusted ? "補正後の" : ""}期待値${evPct(best.ev)}）` : "（すべて見送り）"}</h2>
     <div class="sub" style="padding:0 4px 6px">オッズ ${esc(r.odds_updated || "-")} 時点（${fmtTime(r.odds_at)} 取得）。オッズは締切まで変わります。</div>
+    ${adjusted ? '<div class="card sub">試験運用中。取得オッズ → 補正後の想定オッズ、予測確率、補正後の期待値を表示します。実際の回収率は保証されません。</div>' : ""}
     <div class="picks">${card("win")}${card("place")}${card("exacta")}${card("quinella")}</div>
     <div class="picks" style="margin-top:8px">${card("trifecta")}
-    <div class="card sub">期待値 = 予測確率 × オッズ。100%以上の組を期待値の高い順に、単勝1・複勝1・2連単3・2連複3・3連単6点まで。<br>
+    <div class="card sub">${adjusted
+      ? "期待値重視の候補から、補正後の期待値が110%以上の組だけを選びます。前日までの30日間で券種・期待値帯ごとに的中時の払戻額と取得オッズを比較し、下落分を割り引きます。的中例が10件未満の区分は見送ります。"
+      : `期待値 = 予測確率 × オッズ。100%以上の組を期待値の高い順に、単勝1・複勝1・2連単3・2連複3・3連単6点まで。<br>
     予測確率が単勝5%・複勝10%・2連単2%・2連複3%・3連単0.8%未満の組は、ぶれが大きいので除外。<br>
-    複勝は下限オッズで計算。該当なしの券種は見送り。</div></div>`;
+    複勝は下限オッズで計算。該当なしの券種は見送り。`}</div></div>`;
 }
 
 // 朝の予想（直前予想で上書きせずに残しているもの）
@@ -353,7 +361,7 @@ function summarize(days) {
   // 旧形式の日（朝・直前の区別なし）は「表示していた予想」にだけ入る
   const s = { fin: zero(), pre: zero(), live: zero(), w1: { races: 0, hits: 0, ret: 0 },
     pp: zero(), pl: zero(), pw1: { races: 0, hits: 0, ret: 0 }, hold: 0,
-    value: zero(), vh: zero(), vv: zero(), ev120: zero() };
+    returns: zero(), baseline: zero(), value: zero(), vh: zero(), vv: zero(), ev120: zero() };
   days.forEach((d) => {
     addAgg(s.fin, { races: d.races, bets: d.bets });
     if (d.schema >= 2) {
@@ -361,6 +369,8 @@ function summarize(days) {
       addAgg(s.pp, d.paired.pre); addAgg(s.pl, d.paired.live); addW1(s.pw1, d.paired.waku1);
       s.hold += d.hold || 0;
       addAgg(s.value, d.pred_value);
+      addAgg(s.returns, d.pred_return);
+      addAgg(s.baseline, d.return_baseline);
       if (d.paired_value) { addAgg(s.vh, d.paired_value.live); addAgg(s.vv, d.paired_value.value); }
       addThreshold(s.ev120, d.list, 1.2);
     }
@@ -393,6 +403,11 @@ function diffRow(a, b) {
   }).join("")}</tr>`;
 }
 const head = () => `<thead><tr><th></th>${KEYS.map((k) => `<th class="num">${BET_NAMES[k]}</th>`).join("")}</tr></thead>`;
+function totalReturn(label, a) {
+  const points = KEYS.reduce((n, k) => n + a.bets[k].points, 0);
+  const paid = KEYS.reduce((n, k) => n + a.bets[k].ret, 0);
+  return `${label} ${points}点・回収率${points ? pct(paid / (100 * points)) : "－"}`;
+}
 function block(title, days) {
   const s = summarize(days);
   let h = `<div class="card"><h3>${title}</h3><table class="stats">${head()}<tbody>
@@ -409,6 +424,11 @@ function block(title, days) {
   if (s.vh.races) {
     h += `<div class="sub" style="margin-top:8px">的中重視 vs 期待値重視（直前オッズが取れた同じレースだけ。期待値重視の的中率は買ったレースが分母）</div>
     <table class="stats">${head()}<tbody>${row("的中重視", s.vh)}${row("期待値重視", s.vv, true)}${s.ev120.races ? row("期待値120%+", s.ev120, true) : ""}</tbody></table>`;
+  }
+  if (s.returns.races) {
+    h += `<div class="sub" style="margin-top:8px">回収率重視の記録がある同じレースで比較（的中率は券種ごとに買ったレースが分母）</div>
+    <div class="sub">全券種・各100円換算<br>${totalReturn("期待値重視", s.baseline)}<br>${totalReturn("回収率重視", s.returns)}</div>
+    <table class="stats">${head()}<tbody>${row("期待値重視", s.baseline, true)}${row("回収率重視", s.returns, true)}</tbody></table>`;
   }
   if (s.hold) h += `<div class="sub">予想保留 ${s.hold}R（直前予想の集計から除外）</div>`;
   return h + `</div>`;
