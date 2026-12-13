@@ -23,7 +23,8 @@ def load_boost(folder, path):
     import lightgbm as lgb
 
     trees = {name: lgb.Booster(model_str=s) for name, s in model["trees"].items()}
-    return "live-gbm-" + hashlib.sha256(raw).hexdigest()[:16], trees, model.get("earlier_podium", False)
+    version = "live-gbm-" + hashlib.sha256(raw).hexdigest()[:16]
+    return version, trees, model.get("earlier_podium", False), model["training"][1]
 
 
 def corrections(df, model, state, trees, earlier_podium=False):

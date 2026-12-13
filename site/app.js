@@ -236,6 +236,7 @@ function renderRace(jcd, rno) {
     <div class="sub">${r.live
       ? `<span class="tag live">直前情報を反映済み</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
       : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。展示が終わったレースから締切までに順に更新）`}</div>
+    ${learningInfo((r.live ? r.pred_live : r.pred_pre)?.learning)}
     ${r.hold ? `<div class="banner warn" style="margin-top:6px">${esc(r.hold.reason || HOLD_MSG)}</div>` : ""}
     ${r.result ? `<div style="margin-top:6px">結果 ${combo(r.result.order)} ${r.result.trifecta_yen ? `3連単 ${r.result.trifecta_yen.toLocaleString()}円` : ""} ${esc(r.result.note || "")}</div>` : ""}
   </div>
@@ -302,6 +303,15 @@ function renderRace(jcd, rno) {
       : "Harville方式で1着確率から計算。"}</div></div>`;
   if (r.live) h += morningCard(r);
   $app.innerHTML = h;
+}
+
+function learningInfo(info) {
+  if (!info) return "";
+  const items = [];
+  if (info.form) items.push(`選手の近況は${esc(info.form)}まで`);
+  if (info.training) items.push(`LightGBMの学習は${esc(info.training)}まで`);
+  if (info.podium) items.push("当日の前走3着以内を反映");
+  return items.length ? `<div class="sub">${items.join(" ／ ")}</div>` : "";
 }
 
 // 期待値重視の買い目（期待値 = 予測確率 × 直前オッズ）

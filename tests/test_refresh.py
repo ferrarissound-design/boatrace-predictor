@@ -44,3 +44,73 @@ def test_compare_identical_deployed_models(kind):
     assert report["metrics"]["current"] == report["metrics"]["candidate"]
     assert not report["accepted"]
     json.dumps(report, allow_nan=False)
+
+
+def test_same_day_feature_uses_only_previous_race_at_same_venue():
+    import pandas as pd
+    from boatrace.daily import earlier_podium
+
+    e = pd.DataFrame([
+        ("01", 1, 8, 2, 1), ("01", 1, 1, 2, 3), ("02", 1, 1, 2, 2),
+        ("01", 2, 1, 2, 3), ("01", 1, 8, 3, 2), ("01", 1, 1, 3, 4),
+    ], columns=["date", "jcd", "rno", "toban", "finish"])
+    assert refresh.earlier_podium(e).tolist() == [3, 0, 0, 0, 0, 0]
+
+    boats = [dict(waku=1, toban=2), dict(waku=2, toban=3), dict(waku=3, toban=4, scratched=True)]
+    venue = dict(races=[
+        dict(rno=8, boats=boats, result=dict(order="1-2-3")),
+        dict(rno=1, boats=boats, result=dict(order="4-5-1")),
+        dict(rno=2, boats=boats, result=None),
+        dict(rno=3, boats=boats, result=dict(order="2-1-4"), hold=True),
+    ])
+    assert earlier_podium(venue, 1) == {}
+    assert earlier_podium(venue, 8) == {2: 3, 3: 0}
+
+
+def test_cached_build_skips_missing_day_and_continues(tmp_path, monkeypatch):
+    import datetime as dt
+    from boatrace import dataset
+
+    start = dt.date(2026, 12, 5)
+    end = start + dt.timedelta(days=1)
+    monkeypatch.setattr(dataset, "WORK", tmp_path)
+    monkeypatch.setattr(dataset, "lzh_path", lambda k, d: tmp_path / (k + str(d)))
+    for k in ("K", "B"):
+        dataset.lzh_path(k, end).touch()
+    seen = []
+
+    def read(k, d):
+        seen.append((k, d))
+        return "data"
+
+    key = dict(date=str(end), jcd=1, rno=1)
+    boat = dict(key, waku=1, toban=2, motor_no=3, boat_no=4)
+    monkeypatch.setattr(dataset, "read_text", read)
+    monkeypatch.setattr(dataset, "parse_k", lambda *_: ([dict(key, pay={})], [boat]))
+    monkeypatch.setattr(dataset, "parse_b", lambda *_: ([dict(key, deadline="10:00", fixed_course=False)], [boat]))
+    _, e, missing = dataset.build(start, end, cached_only=True)
+    assert seen == [("K", end), ("B", end)]
+    assert missing == [dict(date=str(start), K=False, B=False)]
+    assert e.date.tolist() == [str(end)]
+
+
+def test_live_adds_previous_podium_only_for_compatible_trees():
+    import numpy as np
+    from boatrace.predict import Predictor
+    from conftest import boat
+
+    class Tree:
+        def predict(self, x, **kwargs):
+            return np.column_stack((np.zeros_like(x[:, :-1]), x[:, -1], np.zeros(len(x))))
+
+    p = Predictor(live_boost=False)
+    p.live_trees = {"first": Tree()}
+    boats = [dict(boat(i), course=i, exhibition=6.8) for i in range(1, 7)]
+    old = p.race(boats, 4, "live")
+    boats[0]["earlier_podium"] = 1
+    assert old["p"] == p.race(boats, 4, "live")["p"]
+    p.earlier_podium = True
+    new = p.race(boats, 4, "live")
+    assert new["learning"]["podium"]
+    assert not p.race(boats, 4, "pre")["learning"]["podium"]
+    assert new["p"][0] > old["p"][0]

@@ -244,3 +244,13 @@ test("モーター成績は欠場と履歴なしを区別し、7日と30日の�
   assert.match(html,/\+0\.35/);
   assert.doesNotMatch(html,/88|undefined|NaN/);
 });
+
+test("モデルの学習日、選手近況、当日入着の反映を別々に表示",()=>{
+  const {run}=screen();
+  assert.equal(run("learningInfo()"), "");
+  const info=run("learningInfo({training:'2026-12-04',form:'2026-12-12',podium:true})");
+  assert.match(info,/学習は2026-12-04/);
+  assert.match(info,/近況は2026-12-12/);
+  assert.match(info,/当日の前走/);
+  assert.doesNotMatch(run("learningInfo({form:'2026-12-12'})"),/当日|学習/);
+});

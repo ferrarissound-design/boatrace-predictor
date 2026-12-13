@@ -114,6 +114,13 @@ def main():
     print("最新", latest, "欠け日", missing)
     if (yesterday - dt.date.fromisoformat(latest)).days > 2 or any(d["date"] <= end for d in missing):
         raise ValueError("学習キャッシュが古いか、基準期間が欠けています")
+    report_path = ROOT / "docs/refresh.json"
+    if report_path.exists():
+        previous = json.loads(report_path.read_text())
+        gaps = {d["date"] for d in previous["missing"]}
+        if latest < previous["latest"] or any(
+                d["date"] <= previous["latest"] and d["date"] not in gaps for d in missing):
+            raise ValueError("前回取り込めた学習データが失われています")
     history = course_history(entries)
     table, _ = motor.windows(motor.daily_stats(entries))
     report = dict(latest=latest, missing=missing)
@@ -142,7 +149,7 @@ def main():
             (DATA / filename).write_text(json.dumps(new, allow_nan=False))
             motors["base"][filename] = digest(filename)
     (DATA / "motor_model.json").write_text(json.dumps(motors, indent=2, allow_nan=False) + "\n")
-    (ROOT / "docs/refresh.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    report_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":

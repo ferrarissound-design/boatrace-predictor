@@ -187,7 +187,8 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
-                          motor_model=res.get("motor_model"), places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
+                          learning=res.get("learning"), motor_model=res.get("motor_model"),
+                          places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
              venues=sorted(by_v.values(), key=lambda v: v["jcd"]))
@@ -358,7 +359,8 @@ def refresh_live(T: dict, pred: Predictor):
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
                  pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
-                                motor_model=res.get("motor_model"), places_model=res.get("places_model"),
+                                learning=res.get("learning"), motor_model=res.get("motor_model"),
+                                places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
                                 third_adjustment=res.get("third_adjustment"),
                                 exhibition=used, weather=info["weather"], **val),

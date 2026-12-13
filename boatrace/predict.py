@@ -56,17 +56,20 @@ class Predictor:
             raw = path.read_bytes()
             self.places = json.loads(raw)
             self.places_id = hashlib.sha256(raw).hexdigest()[:16]
+        self.training = dict(pre=self.morning.model["training"][1] if self.morning else None, live=None)
         self.live_trees = {}
         self.earlier_podium = False
         if live_boost and self.morning:
             boost = load_boost(DATA, DATA / "gbm_live.json")
             if boost:
-                self.version, self.live_trees, self.earlier_podium = boost
+                self.version, self.live_trees, self.earlier_podium, self.training["live"] = boost
         st = json.loads((DATA / "racer_st.json").read_text())
         self.st = {int(k): v for k, v in st["ema"].items()}
         # 直近の調子。モデルが使う時だけ必要（旧モデルは使わない）
         fp = DATA / "racer_form.json"
-        self.form = {int(k): v for k, v in json.loads(fp.read_text())["ema"].items()} if fp.exists() else {}
+        form = json.loads(fp.read_text()) if fp.exists() else {}
+        self.form = {int(k): v for k, v in form.get("ema", {}).items()}
+        self.form_date = form.get("as_of")
         self.uses_form = any(f in FORM_COLS for k in self.m["models"].values() for f in k["features"]) or \
             (self.places is not None and (
                 any(f in FORM_COLS for f in self.places.get("features", ())) or
@@ -171,6 +174,9 @@ class Predictor:
             for key in ("exacta", "quinella"):
                 bets[key] = [b for b in bets[key] if b["p"] > 0]
         return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets,
+                    learning=dict(training=self.training[kind], form=self.form_date,
+                                  podium=bool(kind == "live" and self.earlier_podium
+                                              and any(b.get("earlier_podium") for b in boats))),
                     motor_model=motor_id, places_model=self.places_id if markets is not None else None,
                     # 期待値重視の買い目を後から計算するための各券種の確率（保存はしない）
                     markets=(markets if markets is not None else harville(p), p))
