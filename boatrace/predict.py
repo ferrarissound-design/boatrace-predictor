@@ -127,3 +127,31 @@ class Predictor:
         """race() の結果と直前オッズから、期待値重視の買い目"""
         markets, p = res["markets"]
         return value_picks(p, odds, markets)
+
+
+def adjust_third(res: dict, odds: dict) -> dict:
+    """締切前の3連単上位6点のオッズで、1・2着ごとの3着分布だけを補正する。"""
+    top = res["picks"]["trifecta"]
+    if len(top) != 6:
+        return res
+    prices = {item["combo"]: odds.get(item["combo"]) for item in top}
+    if any(o is None or not np.isfinite(o) or o < 1 for o in prices.values()):
+        return res
+
+    (ex, qu, tri, top2), p = res["markets"]
+    adjusted = tri.copy()
+    # 推定支持率とモデル確率の幾何平均。上位外は元の重みを維持する。
+    pairs = set()
+    for combo, price in prices.items():
+        key = tuple(int(w) - 1 for w in combo.split("-"))
+        adjusted[key] = float(np.sqrt(tri[key] * (0.75 / price)))
+        pairs.add(key[:2])
+    for pair in pairs:
+        keys = [k for k in tri if k[:2] == pair]
+        scale = ex[pair] / sum(adjusted[k] for k in keys)
+        for k in keys:
+            adjusted[k] *= scale
+
+    markets = ex, qu, adjusted, top2
+    return dict(res, markets=(markets, p), picks=picks(p, markets),
+                third_adjustment=dict(version="odds-v1", prices=prices))

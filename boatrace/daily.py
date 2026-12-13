@@ -29,7 +29,7 @@ from .download import read_text
 from .features import update_form_ema, update_st_ema
 from .model import settle, winning_payout
 from .parse import parse_b, parse_k
-from .predict import Predictor
+from .predict import Predictor, adjust_third
 
 SCHEMA = 2
 BETS = ("win", "place", "exacta", "quinella", "trifecta")
@@ -205,6 +205,7 @@ def live_value(T: dict, v: dict, r: dict, res: dict, pred: Predictor, dl: dt.dat
     at = clock()
     if at >= dl:  # 取れたのが締切後なら使わない
         return None, None
+    res.update(adjust_third(res, od.get("trifecta") or {}))
     return dict(value_picks=pred.value(res, od), odds_at=iso(at), odds_updated=od["updated"]), od
 
 
@@ -305,6 +306,7 @@ def refresh_live(T: dict, pred: Predictor):
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
                  pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1", places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
+                                third_adjustment=res.get("third_adjustment"),
                                 exhibition=used, weather=info["weather"], **val),
                  **val)
 
