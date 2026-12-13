@@ -233,3 +233,14 @@ test("回収率重視は補正後の候補・的中だけを表示し、未記�
   assert.match(run("delete r.return_picks;valueSection(r)"),/補正の記録がありません/);
   assert.match(run('MODE="value";valueSection(r)'),/期待値重視の買い目/);
 });
+
+test("モーター成績は欠場と履歴なしを区別し、7日と30日の分母を表示",()=>{
+  const {run}=screen();
+  assert.equal(run("motorCard([{waku:1}])"),"");
+  const html=run(`motorCard([{waku:1,motor_no:42,motor_form:{week:[2,4],month:[4,12],trend:0.35}},
+    {waku:2,motor_no:16},{waku:3,motor_no:88,scratched:true}])`);
+  assert.match(html,/2\/4走/);
+  assert.match(html,/4\/12走/);
+  assert.match(html,/\+0\.35/);
+  assert.doesNotMatch(html,/88|undefined|NaN/);
+});

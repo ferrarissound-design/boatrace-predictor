@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import live, returns
+from . import live, motor, returns
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -133,6 +133,14 @@ def catch_up_courses(state, date):
         jsave(DATA / "racer_course.json", state)
 
 
+def prepare_motors(pred, date, entries):
+    try:
+        pred.motors = motor.today_table(motor.cached_days(CACHE, date), date, entries)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        warnings.append(f"直近のモーター成績を使えません: {exc}")
+        pred.motors = {}
+
+
 def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | None, str, str | None]:
     """戻り値: (today, 状態, 詳細)。状態が OK 以外なら today は None。"""
     try:
@@ -158,6 +166,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
         return None, PARSE_ERROR, f"番組表の解析に失敗: {e}"
     if pred.morning:
         catch_up_courses(pred.morning.state, date)
+    prepare_motors(pred, date, entries)
     by_v = {}
     for r in races:
         boats = [{k: e.get(k) for k in BOAT_KEYS} for e in entries
@@ -166,6 +175,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
         for b in boats:
             b["avg_st"] = round(float(pred.st[b["toban"]]), 3) if b.get("toban") in pred.st else None
             b["p"] = res["p"][b["waku"] - 1]
+            b["motor_form"] = motor.describe(pred.motors.get((r["jcd"], b["motor_no"])))
             b["reasons"] = res["reasons"].get(b["waku"], [])
         v = by_v.setdefault(r["jcd"], dict(
             jcd=r["jcd"], name=VENUES[r["jcd"]], title=r["title"], day=r["day"],
@@ -179,7 +189,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
-                          places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
+                          motor_model=res.get("motor_model"), places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
              venues=sorted(by_v.values(), key=lambda v: v["jcd"]))
@@ -329,11 +339,14 @@ def refresh_live(T: dict, pred: Predictor):
             val = {k: prev.get(k) for k in VALUE_KEYS}
         for b in boats:
             b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
+            b["motor_form"] = motor.describe(pred.motors.get((v["jcd"], b["motor_no"])))
             b["reasons"] = res["reasons"].get(b["waku"], [])
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
-                 pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1", places_model=res.get("places_model"), p=res["p"], picks=res["picks"],
+                 pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
+                                motor_model=res.get("motor_model"), places_model=res.get("places_model"),
+                                p=res["p"], picks=res["picks"],
                                 third_adjustment=res.get("third_adjustment"),
                                 exhibition=used, weather=info["weather"], **val),
                  **val)
@@ -655,6 +668,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
             elif dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
                 errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
         pred = Predictor()
+        if (DATA / "motor_model.json").exists() and pred.motor_model is None:
+            warnings.append("基準モデルが変わったため直近の機力補正を停止しました")
         # 3. 今日の番組表（正しく取れるまで毎回）
         if T is None or T["date"] != target or status_of(T) != OK:
             newT, st, detail = build_today(target, pred, now)
@@ -673,6 +688,10 @@ def run(now_override: dt.datetime | None = None) -> dict:
         T["stale"] = T["date"] != target
         # 4, 5. 当日の直前予想と結果
         if T["date"] == target and status_of(T) == OK:
+            if pred.motors is None:
+                prepare_motors(pred, target, [
+                    dict(jcd=v["jcd"], motor_no=b.get("motor_no"), motor_2r=b.get("motor_2r"))
+                    for v in T["venues"] for r in v["races"] for b in r["boats"]])
             backfill_setsu(T, pred)
             refresh_live(T, pred)
             refresh_results(T)

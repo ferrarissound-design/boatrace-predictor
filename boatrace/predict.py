@@ -5,6 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
+from . import motor
 from .config import DATA
 from .features import LABELS, raw_features
 from .morning import Morning
@@ -33,6 +34,17 @@ class Predictor:
         self.m = json.loads((DATA / "model.json").read_text())
         # 予想を記録する時のモデルの版（学習した日時）
         self.version = self.m.get("version") or self.m.get("created")
+        self.motors = None
+        self.motor_model = None
+        self.motor_id = None
+        path = DATA / "motor_model.json"
+        if path.exists():
+            raw = path.read_bytes()
+            model = json.loads(raw)
+            if all((DATA / f).is_file() and hashlib.sha256((DATA / f).read_bytes()).hexdigest() == sha
+                   for f, sha in model["base"].items()):
+                self.motor_model = model
+                self.motor_id = hashlib.sha256(raw).hexdigest()[:16]
         self.morning = None
         path = DATA / "gbm_pre.json"
         if path.exists():
@@ -105,6 +117,14 @@ class Predictor:
                 # 展示STの列がある場合も最後に保つ。
                 effects = np.column_stack((effects[:, :len(feats)], extra, effects[:, len(feats):]))
                 feats = feats + names
+        motor_id = None
+        if self.motors and self.motor_model and "motor_no" in df and (kind == "pre" or self.live_trees):
+            delta, later = motor.corrections(df, self.motors, self.motor_model[kind], kind)
+            effects = np.column_stack((effects[:, :len(feats)], delta, effects[:, len(feats):]))
+            feats = feats + ["直近の機力"]
+            if later is not None:
+                place_delta = later if place_delta is None else place_delta + later
+            motor_id = self.motor_id
         S = np.full((1, 6), 0.0)
         Mk = np.zeros((1, 6), dtype=bool)
         slots = df["waku"].values - 1
@@ -149,7 +169,7 @@ class Predictor:
             for key in ("exacta", "quinella"):
                 bets[key] = [b for b in bets[key] if b["p"] > 0]
         return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets,
-                    places_model=self.places_id if markets is not None else None,
+                    motor_model=motor_id, places_model=self.places_id if markets is not None else None,
                     # 期待値重視の買い目を後から計算するための各券種の確率（保存はしない）
                     markets=(markets if markets is not None else harville(p), p))
 
