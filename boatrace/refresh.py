@@ -28,6 +28,7 @@ def split_day(dates, cutoff):
 def accept(n, metrics):
     a, b = metrics["current"], metrics["candidate"]
     return (n >= 300 and b["log_loss"] < a["log_loss"]
+            and b["first_hits"] >= a["first_hits"]
             and b["hits"] >= a["hits"] and b["roi_pct"] >= a["roi_pct"])
 
 
@@ -45,8 +46,15 @@ def morning_scores(m, rows, history):
     return predict(m["tree"], z[m["features"]].to_numpy())
 
 
+def earlier_podium(entries):
+    """同一日・場で同じ選手が前走で入った3着以内の順位。未出走・圏外は0。"""
+    ordered = entries.sort_values("rno")
+    previous = ordered.groupby(["date", "jcd", "toban"]).finish.shift()
+    return previous.where(previous.isin([1, 2, 3]), 0).reindex(entries.index)
+
+
 def compare(kind, old, new, races, va, history, first, pm, table, motor_params):
-    rows, order, scores, z, x = matrices(va, history, first, pm["live"])
+    rows, order, scores, z, x = matrices(va, history.drop(columns="earlier_podium", errors="ignore"), first, pm["live"])
     extra = motor.lookup(rows, table)
     places = pm
     if kind == "live":
@@ -62,7 +70,11 @@ def compare(kind, old, new, races, va, history, first, pm, table, motor_params):
     for name, m in (("current", old), ("candidate", new)):
         second, third = places["second"], places["third"]
         if kind == "live":
-            a, b, c = [predict(m["trees"][k], x.reshape(-1, x.shape[-1])) for k in STAGES]
+            live_x = x
+            if m.get("earlier_podium"):
+                live_x = np.dstack((x, history.loc[rows.index, "earlier_podium"].to_numpy().reshape(-1, 6)))
+            flat = live_x.reshape(-1, live_x.shape[-1])
+            a, b, c = [predict(m["trees"][k], flat) for k in STAGES]
             win = scores + a
             augmented = np.dstack((z, b, c))
             second = dict(second, weights=second["weights"] + [1., 0.])
@@ -74,6 +86,8 @@ def compare(kind, old, new, races, va, history, first, pm, table, motor_params):
             third = dict(third, weights=third["weights"] + w[2])
         variants[name] = (augmented, None, second, third, softmax(win + mx @ w[0], axis=1))
     n, days, metrics, _ = evaluate_variants(races, rows, order, variants)
+    for key, variant in variants.items():
+        metrics[key]["first_hits"] = int((variant[-1].argmax(axis=1) == order[:, 0]).sum())
     return dict(validation=[va.date.min(), va.date.max()], races=n, days=days,
                 metrics=metrics, accepted=accept(n, metrics))
 
@@ -117,8 +131,9 @@ def main():
             new = export_candidate(tr, "gbm_course", 150)
             del new["totals"]
         else:
+            history["earlier_podium"] = earlier_podium(entries)
             trees = train_stages(tr, history, first, pm["live"], 80)
-            new = dict(training=[start, tr.date.max()], base=old["base"],
+            new = dict(training=[start, tr.date.max()], base=old["base"], earlier_podium=True,
                        trees={k: t.model_to_string() for k, t in trees.items()})
         result = compare(kind, old, new, races, va, history, first, pm, table, motors[kind])
         report[kind] = dict(current=cutoff, candidate=tr.date.max(), **result)

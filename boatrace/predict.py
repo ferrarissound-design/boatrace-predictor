@@ -57,10 +57,11 @@ class Predictor:
             self.places = json.loads(raw)
             self.places_id = hashlib.sha256(raw).hexdigest()[:16]
         self.live_trees = {}
+        self.earlier_podium = False
         if live_boost and self.morning:
             boost = load_boost(DATA, DATA / "gbm_live.json")
             if boost:
-                self.version, self.live_trees = boost
+                self.version, self.live_trees, self.earlier_podium = boost
         st = json.loads((DATA / "racer_st.json").read_text())
         self.st = {int(k): v for k, v in st["ema"].items()}
         # 直近の調子。モデルが使う時だけ必要（旧モデルは使わない）
@@ -112,7 +113,8 @@ class Predictor:
             effects = Z * w
         place_delta = None
         if kind == "live" and self.live_trees:
-            names, extra, place_delta = corrections(df, self.places["live"], self.morning.state, self.live_trees)
+            names, extra, place_delta = corrections(df, self.places["live"], self.morning.state,
+                                                      self.live_trees, self.earlier_podium)
             if extra is not None:
                 # 展示STの列がある場合も最後に保つ。
                 effects = np.column_stack((effects[:, :len(feats)], extra, effects[:, len(feats):]))

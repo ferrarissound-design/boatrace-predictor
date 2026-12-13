@@ -239,6 +239,19 @@ def live_value(T: dict, v: dict, r: dict, res: dict, pred: Predictor, dl: dt.dat
     return dict(value_picks=pred.value(res, od), odds_at=iso(at), odds_updated=od["updated"]), od
 
 
+def earlier_podium(venue, rno):
+    ranks = {}
+    for race in sorted(venue["races"], key=lambda r: r["rno"]):
+        if race["rno"] >= rno or race.get("hold") or not race.get("result"):
+            continue
+        order = race["result"]["order"].split("-")
+        for boat in race["boats"]:
+            w = str(boat["waku"])
+            if not boat.get("scratched"):
+                ranks[boat["toban"]] = order.index(w) + 1 if w in order else 0
+    return ranks
+
+
 def refresh_live(T: dict, pred: Predictor):
     # 締切が近い順に処理する（場コード順だと、前の場の取得中に後ろの場が締切をまたぎうる）
     targets = sorted(
@@ -303,8 +316,10 @@ def refresh_live(T: dict, pred: Predictor):
                         b[k] = card[w][k]
             warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の選手で予想")
         used = {}
+        prior = earlier_podium(v, r["rno"])
         racing = []
         for b in boats:
+            b["earlier_podium"] = prior.get(b["toban"], 0)
             bi = info["boats"].get(b["waku"], {})
             b["exhibition"] = bi.get("exhibition")
             b["course"] = bi.get("course")
@@ -693,8 +708,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
                     dict(jcd=v["jcd"], motor_no=b.get("motor_no"), motor_2r=b.get("motor_2r"))
                     for v in T["venues"] for r in v["races"] for b in r["boats"]])
             backfill_setsu(T, pred)
-            refresh_live(T, pred)
             refresh_results(T)
+            refresh_live(T, pred)
             check(T)
     except Exception:
         errors.append(traceback.format_exc())
