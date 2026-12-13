@@ -277,6 +277,7 @@ function renderRace(jcd, rno) {
     <div class="picks" style="margin-top:8px">${list("trifecta", r.picks.trifecta)}
     <div class="card sub">3連単の帯: 本命=8%以上、中穴=3〜8%、大穴=3%未満（120通りの平均は約0.8%）。<br>
     複勝の確率は2着以内に入る確率。<br>
+    ${r.pred_live?.third_adjustment ? "3連単は直前オッズを使って3着の確率を補正しています。<br>" : ""}
     ${(r.live ? r.pred_live : r.pred_pre)?.places_model
       ? `着順別モデル使用。2着・3着も先着艇の並びと${r.live ? "直前情報を含む" : ""}各艇の特徴量から計算します。`
       : "Harville方式で1着確率から計算。"}</div></div>`;

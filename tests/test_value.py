@@ -142,6 +142,7 @@ def test_live_with_odds_saves_value_picks(env):
     daily.run(at("09:40"))
     r = races_of(env.today())[0]
     assert r["live"]
+    assert len(r["pred_live"]["third_adjustment"]["prices"]) == 6
     vp = r["value_picks"]
     assert set(vp) == {"win", "place", "exacta", "quinella", "trifecta"}
     assert any(vp.values())
@@ -188,6 +189,7 @@ def test_odds_fetched_after_deadline_are_not_used(env):
     env.on_odds = slow
     daily.run(at("09:58"))
     r = races_of(env.today())[0]
+    assert r["pred_live"]["third_adjustment"] is None
     assert r["value_picks"] is None
     assert r["live"]                       # 締切前に取った展示情報での直前予想は残る
     assert r["live_at"] < "2026-12-06T10:00"
@@ -283,3 +285,26 @@ def test_live_attaches_odds_to_hit_picks_and_settles_vp_details(env):
     assert by_r[1]["vp"]["win"][0][4] == 150 and by_r[1]["vp"]["win"][0][5] == 1
     assert by_r[2]["vp"] == {}               # オッズ取得済みで全見送りは空辞書
     assert "vp" not in by_r[3]               # オッズ未取得のレースには付かない
+
+
+def test_third_odds_preserve_pairs_and_scratches():
+    from boatrace.model import harville, picks
+    from boatrace.predict import adjust_third
+
+    p = np.array([0.5, 0.25, 0., 0.12, 0.08, 0.05])
+    markets = harville(p)
+    base = dict(picks=picks(p, markets), markets=(markets, p))
+    prices = {x["combo"]: 30. for x in base["picks"]["trifecta"]}
+    for bad in (None, 0, float("nan"), float("inf")):
+        assert adjust_third(base, {**prices, "1-2-4": bad}) is base
+    assert adjust_third(base, {}) is base
+    new = adjust_third(base, prices)
+    tri = new["markets"][0][2]
+    assert tri != markets[2]
+    assert sum(tri.values()) == pytest.approx(1)
+    assert all(prob == 0 for k, prob in tri.items() if 2 in k)
+    for pair, prob in markets[0].items():
+        assert sum(v for k, v in tri.items() if k[:2] == pair) == pytest.approx(prob)
+    for bt in ("win", "place", "exacta", "quinella"):
+        assert new["picks"][bt] == base["picks"][bt]
+    assert new["picks"]["trifecta"] != base["picks"]["trifecta"]
