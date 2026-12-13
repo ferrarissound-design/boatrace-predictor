@@ -164,8 +164,6 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             raise ValueError("レースが1つも読めない")
     except Exception as e:
         return None, PARSE_ERROR, f"番組表の解析に失敗: {e}"
-    if pred.morning:
-        catch_up_courses(pred.morning.state, date)
     prepare_motors(pred, date, entries)
     by_v = {}
     for r in races:
@@ -189,7 +187,8 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
-                          motor_model=res.get("motor_model"), places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
+                          learning=res.get("learning"), motor_model=res.get("motor_model"),
+                          places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
              venues=sorted(by_v.values(), key=lambda v: v["jcd"]))
@@ -239,6 +238,19 @@ def live_value(T: dict, v: dict, r: dict, res: dict, pred: Predictor, dl: dt.dat
         return None, None
     res.update(adjust_third(res, od.get("trifecta") or {}))
     return dict(value_picks=pred.value(res, od), odds_at=iso(at), odds_updated=od["updated"]), od
+
+
+def earlier_podium(venue, rno):
+    ranks = {}
+    for race in sorted(venue["races"], key=lambda r: r["rno"]):
+        if race["rno"] >= rno or race.get("hold") or not race.get("result"):
+            continue
+        order = race["result"]["order"].split("-")
+        for boat in race["boats"]:
+            w = str(boat["waku"])
+            if not boat.get("scratched"):
+                ranks[boat["toban"]] = order.index(w) + 1 if w in order else 0
+    return ranks
 
 
 def refresh_live(T: dict, pred: Predictor):
@@ -305,8 +317,10 @@ def refresh_live(T: dict, pred: Predictor):
                         b[k] = card[w][k]
             warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の選手で予想")
         used = {}
+        prior = earlier_podium(v, r["rno"])
         racing = []
         for b in boats:
+            b["earlier_podium"] = prior.get(b["toban"], 0)
             bi = info["boats"].get(b["waku"], {})
             b["exhibition"] = bi.get("exhibition")
             b["course"] = bi.get("course")
@@ -345,7 +359,8 @@ def refresh_live(T: dict, pred: Predictor):
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
                  pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
-                                motor_model=res.get("motor_model"), places_model=res.get("places_model"),
+                                learning=res.get("learning"), motor_model=res.get("motor_model"),
+                                places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
                                 third_adjustment=res.get("third_adjustment"),
                                 exhibition=used, weather=info["weather"], **val),
@@ -668,6 +683,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
             elif dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
                 errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
         pred = Predictor()
+        if pred.morning:
+            catch_up_courses(pred.morning.state, target)
         if (DATA / "motor_model.json").exists() and pred.motor_model is None:
             warnings.append("基準モデルが変わったため直近の機力補正を停止しました")
         # 3. 今日の番組表（正しく取れるまで毎回）
@@ -693,8 +710,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
                     dict(jcd=v["jcd"], motor_no=b.get("motor_no"), motor_2r=b.get("motor_2r"))
                     for v in T["venues"] for r in v["races"] for b in r["boats"]])
             backfill_setsu(T, pred)
-            refresh_live(T, pred)
             refresh_results(T)
+            refresh_live(T, pred)
             check(T)
     except Exception:
         errors.append(traceback.format_exc())

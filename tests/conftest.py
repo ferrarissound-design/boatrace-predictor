@@ -173,6 +173,8 @@ def no_network(monkeypatch):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    from boatrace import download
+    monkeypatch.setattr(download, "RAW", tmp_path / "cache" / "raw")
     from boatrace import daily, live, predict
     data = tmp_path / "data"
     data.mkdir()

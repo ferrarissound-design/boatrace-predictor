@@ -23,10 +23,11 @@ def load_boost(folder, path):
     import lightgbm as lgb
 
     trees = {name: lgb.Booster(model_str=s) for name, s in model["trees"].items()}
-    return "live-gbm-" + hashlib.sha256(raw).hexdigest()[:16], trees
+    version = "live-gbm-" + hashlib.sha256(raw).hexdigest()[:16]
+    return version, trees, model.get("earlier_podium", False), model["training"][1]
 
 
-def corrections(df, model, state, trees):
+def corrections(df, model, state, trees, earlier_podium=False):
     """補正は枠番ベース。展示進入・展示STは基準モデルで反映する。"""
     data = df.assign(course=df.waku).fillna(model["fill"])
     raw = raw_features(data, "live", model["venue_course"], model["st_mean"],
@@ -35,6 +36,10 @@ def corrections(df, model, state, trees):
     history = course_features(df, state)
     x = np.column_stack((z, history.to_numpy()))
     names = model["features"] + list(history)
+    if earlier_podium:
+        podium = df["earlier_podium"].fillna(0) if "earlier_podium" in df else np.zeros(len(df))
+        x = np.column_stack((x, podium))
+        names.append("当日の前走成績")
     effects = None
     if "first" in trees:
         effects = trees["first"].predict(x, pred_contrib=True, num_threads=1)[:, :-1]
