@@ -25,6 +25,19 @@ def test_compare_on_identical_races():
     e.loc[0, "finish_code"] = "K"
     report = run(r, e, "2025-01-20", rounds=3)
     assert len(report["models"]) == 4
+    assert report["places"]["races"] == 40
+    assert set(report["places"]["metrics"]) == set(report["models"])
     for m in report["models"].values():
         assert m["races"] == 40
         assert m["logloss"] > 0
+
+
+def test_candidate_requires_both_metrics_and_no_trifecta_decline():
+    from boatrace.compare_gbm import candidate
+    diff = {"top1_points": {"ci95": [.01, .3]}, "logloss": {"ci95": [-.02, -.01]}}
+    report = dict(models={k: dict(vs_logit=diff, logloss=1.2) for k in ("gbm", "gbm_course")},
+                  places=dict(metrics={k: dict(hits=30, log_loss=3.) for k in ("logit", "gbm", "gbm_course")}))
+    report["places"]["metrics"]["gbm"]["hits"] -= 1
+    assert candidate(report) == "gbm_course"
+    diff["top1_points"]["ci95"][0] = -.01
+    assert candidate(report) is None

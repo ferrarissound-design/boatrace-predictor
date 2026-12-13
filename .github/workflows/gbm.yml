@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: compare-gbm-${{ github.ref_name }}
+  group: compare-gbm-places-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -51,5 +51,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gbm-report
-          path: work/gbm_report.json
+          path: work/gbm_*.json
           if-no-files-found: error
