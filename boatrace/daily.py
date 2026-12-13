@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import live
+from . import live, returns
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import read_text
 from .features import update_form_ema, update_st_ema
@@ -155,7 +155,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             # 画面に出す「今の予想」（直前予想があればそれ、なければ朝の予想）
             live=False, live_at=None, weather=None, hold=None, boats=boats, picks=res["picks"],
             # 期待値重視の買い目（直前オッズが取れたレースだけ。[] は見送り）
-            value_picks=None, odds_at=None, odds_updated=None,
+            value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.version, places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
@@ -175,7 +175,7 @@ def _show_pre(r: dict):
     r["picks"] = pre["picks"]
 
 
-VALUE_KEYS = ("value_picks", "odds_at", "odds_updated")
+VALUE_KEYS = ("value_picks", "return_picks", "odds_at", "odds_updated")
 
 
 def _attach_odds(picks: dict, od: dict):
@@ -216,6 +216,11 @@ def refresh_live(T: dict, pred: Predictor):
          for v in T["venues"] for r in v["races"]),
         key=lambda x: x[:3],
     )
+    try:
+        rates = returns.factors(DATA / "history", T["date"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        warnings.append(f"回収率重視の履歴を読み込めません: {exc}")
+        rates = None
     for dl, _, _, v, r in targets:
         if not (dl - LIVE_BEFORE <= clock() < dl):
             continue
@@ -290,6 +295,7 @@ def refresh_live(T: dict, pred: Predictor):
             continue
         val, od = live_value(T, v, r, res, pred, dl)
         if od is not None:
+            val["return_picks"] = returns.return_picks(val["value_picks"], rates) if rates is not None else None
             _attach_odds(res["picks"], od)
         if val is None:
             # 今回オッズを使えなかった時は、前回（締切前）に作った期待値の買い目を残す
@@ -341,6 +347,8 @@ def refresh_results(T: dict):
             r["result"] = dict(order=x["order"], trifecta_yen=x["yen"], pop=x["pop"], note=x["note"],
                                hits=quick_hits(r["picks"], x["order"]),
                                hits_pre=quick_hits(r["pred_pre"]["picks"], x["order"]) if r.get("pred_pre") else None,
+                               hits_return=quick_hits(r["return_picks"], x["order"])
+                               if r.get("return_picks") and not r.get("hold") else None,
                                hits_value=quick_hits(vp, x["order"]) if (vp := _value_of(r)) is not None else None)
 
 
@@ -372,6 +380,7 @@ def compact(T: dict) -> dict:
             races.append(dict(jcd=v["jcd"], rno=r["rno"], deadline=r.get("deadline"),
                               hold=bool(r.get("hold")),
                               pre=_combos(pre), live=_combos(lv), value=_combos(vp),
+                              return_picks=plv.get("return_picks") if vp is not None else None,
                               value_picks=vp,
                               odds_at=plv.get("odds_at"), odds_updated=plv.get("odds_updated"),
                               places_pre=(r.get("pred_pre") or {}).get("places_model"),
@@ -429,6 +438,7 @@ def settle_day(P: dict) -> bool:
                bets=_blank()["bets"],            # 画面に出していた最終の予想（旧形式と互換）
                pred_pre=_blank(), pred_live=_blank(),
                paired=dict(races=0, pre=_blank(), live=_blank(), waku1=w1()),
+               pred_return=_blank(), return_baseline=_blank(),
                pred_value=_blank(),                      # 期待値重視（直前オッズで選んだ買い目）
                paired_value=dict(races=0, live=_blank(), value=_blank()),  # 同じレースで的中重視と比較
                waku1=w1(), list=[])
@@ -481,6 +491,11 @@ def settle_day(P: dict) -> bool:
         if lv:
             rec["live"] = _add(day["pred_live"], lv, pay[k], ref)
         if vl is not None:
+            rp = r.get("return_picks")
+            if rp is not None:
+                rec["return"] = _add(day["pred_return"], _combos(rp), pay[k], ref)
+                _add(day["return_baseline"], vl, pay[k], ref)
+                rec["return_picks"] = rp
             rec["value"] = _add(day["pred_value"], vl, pay[k], ref)
             day["paired_value"]["races"] += 1
             _add(day["paired_value"]["live"], lv, pay[k], ref)
