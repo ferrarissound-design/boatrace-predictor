@@ -85,6 +85,16 @@ def compare(races, entries, split="2025-12-05", rounds=80):
                 vs_first=diff("first", "both"))
 
 
+def deployed_first(m):
+    first = m["models"]["live"].copy()
+    w = first["weights"]
+    first.update(st_mean=m["st_mean"], form_mean=m["form_mean"],
+                 fill={k: w[k]["mean"] for k in ("motor_2r", "boat_2r")})
+    for name, key in (("weights", "w"), ("mean", "mean"), ("sd", "sd")):
+        first[name] = [w[k][key] for k in first["features"]]
+    return first
+
+
 def export(entries, rounds):
     """比較には使わない全期間の既存係数を基準に、運用候補を別途学習。"""
     paths = [DATA / "model.json", DATA / "places_model.json"]
@@ -92,12 +102,7 @@ def export(entries, rounds):
     training = [entries.date.min(), entries.date.max()]
     if m["final_fit"] != training or pm["training"] != training:
         raise ValueError("学習期間が既存モデルと一致しません")
-    first = m["models"]["live"].copy()
-    w = first["weights"]
-    first.update(st_mean=m["st_mean"], form_mean=m["form_mean"],
-                 fill={k: w[k]["mean"] for k in ("motor_2r", "boat_2r")})
-    for name, key in (("weights", "w"), ("mean", "mean"), ("sd", "sd")):
-        first[name] = [w[k][key] for k in first["features"]]
+    first = deployed_first(m)
     trees = train_stages(entries, course_history(entries), first, pm["live"], rounds)
     return dict(training=training, base=[hashlib.sha256(p.read_bytes()).hexdigest() for p in paths],
                 trees={k: t.model_to_string() for k, t in trees.items()})

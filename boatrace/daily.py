@@ -164,8 +164,6 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             raise ValueError("レースが1つも読めない")
     except Exception as e:
         return None, PARSE_ERROR, f"番組表の解析に失敗: {e}"
-    if pred.morning:
-        catch_up_courses(pred.morning.state, date)
     prepare_motors(pred, date, entries)
     by_v = {}
     for r in races:
@@ -668,6 +666,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
             elif dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
                 errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
         pred = Predictor()
+        if pred.morning:
+            catch_up_courses(pred.morning.state, target)
         if (DATA / "motor_model.json").exists() and pred.motor_model is None:
             warnings.append("基準モデルが変わったため直近の機力補正を停止しました")
         # 3. 今日の番組表（正しく取れるまで毎回）

@@ -32,8 +32,8 @@ class Morning:
         self.model = json.loads(raw)
         self.tree = lgb.Booster(model_str=self.model.pop("tree"))
         self.state = state
-        if self.model["name"] == "gbm_course" and state["through"] != self.model["training"][1]:
-            raise ValueError("選手別コース成績と朝モデルの期間が一致しません")
+        if self.model["name"] == "gbm_course" and state["through"] > self.model["training"][1]:
+            raise ValueError("コース成績の集計基準日が朝モデルの学習終了日より後です")
 
     def contributions(self, df):
         m = self.model

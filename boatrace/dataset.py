@@ -13,16 +13,21 @@ import json
 import pandas as pd
 
 from .config import WORK
-from .download import daterange, read_text
+from .download import daterange, lzh_path, read_text
 from .parse import parse_b, parse_k
 
 PAY_KEYS = ["win", "place", "exacta", "quinella", "trifecta"]
 
 
-def build(start: dt.date, end: dt.date):
+def build(start: dt.date, end: dt.date, *, cached_only=False):
     races, ents, bents, missing = [], [], [], []
     braces = []
     for d in daterange(start, end):
+        if cached_only:
+            found = {k: lzh_path(k, d).is_file() for k in ("K", "B")}
+            if not all(found.values()):
+                missing.append(dict(date=str(d), **found))
+                continue
         tk, tb = read_text("K", d), read_text("B", d)
         if tk is None or tb is None:
             missing.append(dict(date=str(d), K=tk is not None, B=tb is not None))
