@@ -16,7 +16,7 @@ def snapshot(rev, name):
 
 def replay(rev):
     today = snapshot(rev, "today")
-    pred = Predictor()
+    pred = Predictor(live_boost=False)
     for key, name in [("st", "racer_st"), ("form", "racer_form")]:
         data = snapshot(rev, name)
         assert data["as_of"] < today["date"]

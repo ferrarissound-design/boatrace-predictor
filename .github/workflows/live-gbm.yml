@@ -1,8 +1,5 @@
 name: Compare live LightGBM
 on:
-  push:
-    branches: ["improve/live-gbm"]
-    paths: ["boatrace/compare_live_gbm.py", ".github/workflows/live-gbm.yml"]
   workflow_dispatch:
 
 permissions:

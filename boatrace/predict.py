@@ -8,6 +8,7 @@ import pandas as pd
 from .config import DATA
 from .features import LABELS, raw_features
 from .morning import Morning
+from .live_boost import corrections, load_boost
 from .places import probabilities, joint_markets
 from .model import harville, picks, softmax_masked, value_picks
 
@@ -28,7 +29,7 @@ FORM_COLS = ("form", "form_missing", "setsu_pts", "setsu_n", "setsu_missing")
 
 
 class Predictor:
-    def __init__(self):
+    def __init__(self, *, live_boost=True):
         self.m = json.loads((DATA / "model.json").read_text())
         # 予想を記録する時のモデルの版（学習した日時）
         self.version = self.m.get("version") or self.m.get("created")
@@ -43,6 +44,11 @@ class Predictor:
             raw = path.read_bytes()
             self.places = json.loads(raw)
             self.places_id = hashlib.sha256(raw).hexdigest()[:16]
+        self.live_trees = {}
+        if live_boost and self.morning:
+            boost = load_boost(DATA, DATA / "gbm_live.json")
+            if boost:
+                self.version, self.live_trees = boost
         st = json.loads((DATA / "racer_st.json").read_text())
         self.st = {int(k): v for k, v in st["ema"].items()}
         # 直近の調子。モデルが使う時だけ必要（旧モデルは使わない）
@@ -92,6 +98,13 @@ class Predictor:
                 Z = np.column_stack((Z, delay))
                 w = np.append(w, -2.0)
             effects = Z * w
+        place_delta = None
+        if kind == "live" and self.live_trees:
+            names, extra, place_delta = corrections(df, self.places["live"], self.morning.state, self.live_trees)
+            if extra is not None:
+                # 展示STの列がある場合も最後に保つ。
+                effects = np.column_stack((effects[:, :len(feats)], extra, effects[:, len(feats):]))
+                feats = feats + names
         S = np.full((1, 6), 0.0)
         Mk = np.zeros((1, 6), dtype=bool)
         slots = df["waku"].values - 1
@@ -121,7 +134,14 @@ class Predictor:
             z = (raw[m["features"]].to_numpy() - m["mean"]) / m["sd"]
             x = np.zeros((1, 6, z.shape[1]))
             x[0, slots] = z
-            joint = probabilities(x, None, m["second"], m["third"], win=p[None, :], active=Mk[0])
+            second, third = m["second"], m["third"]
+            if place_delta is not None:
+                delta = np.zeros((1, 6, 2))
+                delta[0, slots] = place_delta
+                x = np.dstack((x, delta))
+                second = dict(second, weights=second["weights"] + [1., 0.])
+                third = dict(third, weights=third["weights"] + [0., 1.])
+            joint = probabilities(x, None, second, third, win=p[None, :], active=Mk[0])
             markets = joint_markets(joint[0], Mk[0])
         bets = picks(p, markets)
         if len(boats) < 3:
