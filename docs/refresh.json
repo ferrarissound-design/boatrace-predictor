@@ -1,0 +1,69 @@
+{
+  "latest": "2026-12-12",
+  "missing": [
+    {
+      "date": "2026-12-05",
+      "K": false,
+      "B": false
+    },
+    {
+      "date": "2026-12-06",
+      "K": true,
+      "B": false
+    }
+  ],
+  "pre": {
+    "current": "2026-12-04",
+    "candidate": "2026-12-09",
+    "validation": [
+      "2026-12-10",
+      "2026-12-12"
+    ],
+    "races": 456,
+    "days": 3,
+    "metrics": {
+      "current": {
+        "hits": 199,
+        "hit_pct": 43.64035087719298,
+        "roi_pct": 82.29897660818713,
+        "log_loss": 3.64604740809111,
+        "first_hits": 288
+      },
+      "candidate": {
+        "hits": 200,
+        "hit_pct": 43.85964912280702,
+        "roi_pct": 82.0906432748538,
+        "log_loss": 3.6471239482717297,
+        "first_hits": 287
+      }
+    },
+    "accepted": false
+  },
+  "live": {
+    "current": "2026-12-04",
+    "candidate": "2026-12-09",
+    "validation": [
+      "2026-12-10",
+      "2026-12-12"
+    ],
+    "races": 456,
+    "days": 3,
+    "metrics": {
+      "current": {
+        "hits": 201,
+        "hit_pct": 44.078947368421055,
+        "roi_pct": 81.56798245614036,
+        "log_loss": 3.6043607524439274,
+        "first_hits": 290
+      },
+      "candidate": {
+        "hits": 202,
+        "hit_pct": 44.29824561403509,
+        "roi_pct": 81.98830409356725,
+        "log_loss": 3.6075092542266534,
+        "first_hits": 292
+      }
+    },
+    "accepted": false
+  }
+}
