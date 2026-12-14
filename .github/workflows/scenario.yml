@@ -1,8 +1,5 @@
 name: Compare race scenarios
 on:
-  push:
-    branches: ["improve/race-ensemble"]
-    paths: [".github/workflows/scenario.yml", "boatrace/compare_scenario.py"]
   workflow_dispatch:
 
 permissions:

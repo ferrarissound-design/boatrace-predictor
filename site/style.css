@@ -101,3 +101,8 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .rnav a.lv { border-color: #f7b89c; }
 .rnav a.done { opacity: .6; }
 .rnav a.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; opacity: 1; }
+.scenario summary { cursor: pointer; font-weight: 700; color: var(--accent); }
+.scenario[open] summary { margin-bottom: 6px; }
+.scenario-row { display: grid; grid-template-columns: 5.5em 1fr 4em 2em; align-items: center; gap: 6px; padding: 5px 0; font-size: 13px; }
+.scenario-row meter { width: 100%; min-width: 0; }
+.scenario-row b { text-align: right; font-variant-numeric: tabular-nums; }

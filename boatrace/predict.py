@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from . import motor
+from . import motor, scenario
 from .config import DATA
 from .features import LABELS, raw_features
 from .morning import Morning
@@ -45,6 +45,12 @@ class Predictor:
                    for f, sha in model["base"].items()):
                 self.motor_model = model
                 self.motor_id = hashlib.sha256(raw).hexdigest()[:16]
+        self.scenario = None
+        path = DATA / "scenario_model.json"
+        if path.exists():
+            raw = path.read_bytes()
+            self.scenario = json.loads(raw)
+            self.scenario_id = hashlib.sha256(raw).hexdigest()[:16]
         self.morning = None
         path = DATA / "gbm_pre.json"
         if path.exists():
@@ -149,6 +155,7 @@ class Predictor:
             g = sorted(((name, float(contrib[i, ks].sum())) for name, ks in groups.items()),
                        key=lambda x: -x[1])[:3]
             reasons[int(wk)] = [dict(f=name, v=round(v, 3)) for name, v in g if v > 0.02]
+        outlook = None
         markets = None
         if self.places is not None and len(boats) >= 3:
             use_live = kind == "live" and isinstance(self.places.get("live"), dict)
@@ -168,12 +175,21 @@ class Predictor:
                 third = dict(third, weights=third["weights"] + [0., 1.])
             joint = probabilities(x, None, second, third, win=p[None, :], active=Mk[0])
             markets = joint_markets(joint[0], Mk[0])
+            if kind == "pre" and self.scenario and self.morning and Mk.all():
+                # 展開予測と組み合わせた候補は別に記録し、通常の買い目に混ぜない。
+                forecast = scenario.forecast(self.scenario, df.sort_values("waku"))
+                mix, bonus = scenario.ensemble(p[None, :], forecast, self.scenario)
+                alt = probabilities(x, None, dict(second, scenario=bonus), third, win=mix)
+                bets_alt = picks(mix[0], joint_markets(alt[0], Mk[0]))
+                outlook = dict(model=self.scenario_id, through=self.scenario["training"][1],
+                               methods=scenario.describe(forecast[0]),
+                               picks={k: [b["combo"] for b in items] for k, items in bets_alt.items()})
         bets = picks(p, markets)
         if len(boats) < 3:
             bets["trifecta"] = []
             for key in ("exacta", "quinella"):
                 bets[key] = [b for b in bets[key] if b["p"] > 0]
-        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets,
+        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets, scenario=outlook,
                     learning=dict(training=self.training[kind], form=self.form_date,
                                   podium=bool(kind == "live" and self.earlier_podium
                                               and any(b.get("earlier_podium") for b in boats))),

@@ -42,3 +42,9 @@ def ensemble(win, joint, model):
     second = np.einsum("nim,imj->nij", conditional, model["second"])
     ratio = second / np.maximum(model["normal"], 1e-12)
     return mix, BLEND * np.log(np.clip(ratio, .5, 2.))
+
+
+def describe(joint):
+    return [dict(name=name, p=round(float(joint[:, i].sum()), 5),
+                 lane=int(joint[:, i].argmax()) + 1 if i < 4 else None)
+            for i, name in enumerate(METHODS)]

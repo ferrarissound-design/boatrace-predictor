@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import http, live, motor, return_validation, returns
+from . import http, live, motor, return_validation, returns, scenario
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -187,7 +187,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
-                          learning=res.get("learning"), motor_model=res.get("motor_model"),
+                          scenario=res.get("scenario"), learning=res.get("learning"), motor_model=res.get("motor_model"),
                           places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
@@ -462,6 +462,7 @@ def compact(T: dict) -> dict:
                               odds_at=plv.get("odds_at"), odds_updated=plv.get("odds_updated"),
                               places_pre=(r.get("pred_pre") or {}).get("places_model"),
                               places_live=plv.get("places_model"),
+                              scenario=(r.get("pred_pre") or {}).get("scenario"),
                               pre_at=(r.get("pred_pre") or {}).get("at"),
                               live_at=plv.get("at"),
                               model=(r.get("pred_pre") or {}).get("model")))
@@ -501,6 +502,7 @@ def settle_day(P: dict) -> bool:
         errors.append(f"{P['date']} の競走成績を解析できませんでした。照合を再試行します")
         return False
     pay = {(r["jcd"], r["rno"]): r["pay"] for r in races}
+    methods = {(r["jcd"], r["rno"]): r.get("kimarite") for r in races}
     refund, order = {}, {}
     for e in entries:
         k = (e["jcd"], e["rno"])
@@ -514,6 +516,7 @@ def settle_day(P: dict) -> bool:
     day = dict(schema=SCHEMA, races=0, live=0, hold=0,
                bets=_blank()["bets"],            # 画面に出していた最終の予想（旧形式と互換）
                pred_pre=_blank(), pred_live=_blank(),
+               scenario=dict(base=_blank(), mixed=_blank(), known=0, hits=0),
                paired=dict(races=0, pre=_blank(), live=_blank(), waku1=w1()),
                pred_return=_blank(), return_baseline=_blank(),
                pred_value=_blank(),                      # 期待値重視（直前オッズで選んだ買い目）
@@ -565,6 +568,19 @@ def settle_day(P: dict) -> bool:
             agg["ret"] += w1_ret
         if pre:
             rec["pre"] = _add(day["pred_pre"], pre, pay[k], ref)
+            outlook = r.get("scenario")
+            if outlook and outlook["through"] < P["date"] and not ref and len(o) == 3:
+                trial = day["scenario"]
+                _add(trial["base"], pre, pay[k], ref)
+                _add(trial["mixed"], outlook["picks"], pay[k], ref)
+                method = "".join((methods[k] or "").split())
+                if method:
+                    best = max(outlook["methods"], key=lambda x: x["p"])["name"]
+                    trial["known"] += 1
+                    category = method if method in scenario.METHODS else "その他"
+                    trial["hits"] += int(best == category)
+                rec["scenario"] = dict(model=outlook["model"], method=method,
+                                       forecast=outlook["methods"])
         if lv:
             rec["live"] = _add(day["pred_live"], lv, pay[k], ref)
         if vl is not None:

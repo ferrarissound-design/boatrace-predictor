@@ -149,6 +149,13 @@ def main():
             (DATA / filename).write_text(json.dumps(new, allow_nan=False))
             motors["base"][filename] = digest(filename)
     (DATA / "motor_model.json").write_text(json.dumps(motors, indent=2, allow_nan=False) + "\n")
+    path = DATA / "scenario_model.json"
+    if path.exists():
+        from .compare_scenario import refresh as refresh_scenario
+
+        candidate, report["scenario"] = refresh_scenario(races, entries, read(path.name))
+        if candidate is not None:
+            path.write_text(json.dumps(candidate, allow_nan=False) + "\n")
     report_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 
 

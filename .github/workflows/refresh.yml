@@ -26,7 +26,7 @@ jobs:
         with: {python-version: "3.12"}
       - uses: actions/setup-node@v4
         with: {node-version: "20"}
-      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt scikit-learn==1.8.0
       # 直近数日（毎日の処理のキャッシュ）。先に戻し、3年分のキャッシュを上に重ねる
       - uses: actions/cache/restore@v4
         with:
@@ -64,12 +64,13 @@ jobs:
             site/data/gbm_pre.json
             site/data/gbm_live.json
             site/data/motor_model.json
+            site/data/scenario_model.json
       - name: 検証を通過した組み合わせを反映
         if: github.ref == 'refs/heads/main'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/refresh.json site/data/{gbm_pre,gbm_live,motor_model}.json
+          git add docs/refresh.json site/data/{gbm_pre,gbm_live,motor_model,scenario_model}.json
           git diff --cached --quiet && exit 0
           git commit -m "前日までの成績による再学習と時系列検証"
           git pull --rebase origin main

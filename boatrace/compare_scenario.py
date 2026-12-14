@@ -2,8 +2,6 @@
 import json
 
 import numpy as np
-from sklearn.neural_network import MLPClassifier
-from sklearn.preprocessing import StandardScaler
 
 from . import motor, scenario
 from .compare_gbm import course_history
@@ -16,15 +14,18 @@ from .train import load
 def labels(races, rows):
     keys = rows.race_key.to_numpy()[::6]
     raw = races.set_index("race_key").kimarite.reindex(keys).fillna("").str.replace(r"\s+", "", regex=True)
+    if raw.isin(scenario.METHODS + ("抜き", "恵まれ")).mean() < .8:
+        raise ValueError("決まり手を確認できないレースが多すぎます")
     codes = {s: i for i, s in enumerate(scenario.METHODS)}
     return raw.map(codes).fillna(len(codes)-1).astype(int).to_numpy()
 
 
 def fit(races, entries):
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.preprocessing import StandardScaler
+
     rows, order = complete(entries[~entries.finish_code.str.startswith("K")])
     method = labels(races, rows)
-    if np.mean(method == 4) > .2:
-        raise ValueError("決まり手を確認できないレースが多すぎます")
     x = scenario.matrix(rows)
     scale = StandardScaler().fit(x)
     net = MLPClassifier(hidden_layer_sizes=(64, 32), batch_size=512, max_iter=35,
@@ -75,6 +76,32 @@ def compare(races, entries, split):
                 accepted=bool(n >= 30000 and days >= 300 and b["first_loss"] < a["first_loss"]
                               and b["first_hits"] >= a["first_hits"] and b["hits"] >= a["hits"]
                               and b["log_loss"] < a["log_loss"] and b["roi_pct"] >= a["roi_pct"]))
+
+
+def refresh(races, entries, old):
+    """決まり手の予測を、両モデルの学習期間より後の同じレースで比較。"""
+    cutoff = old["training"][1]
+    dates = sorted(d for d in entries.date.unique() if d > cutoff)
+    if len(dates) < 14:
+        return None, dict(current=cutoff, accepted=False, reason="insufficient_new_days")
+    split = dates[-7]
+    new, _ = fit(races, entries[entries.date < split])
+    va = entries[entries.date >= split]
+    rows, order = complete(va[~va.finish_code.str.startswith("K")])
+    y = labels(races, rows)
+
+    def score(model):
+        joint = scenario.forecast(model, rows)
+        p = joint.sum(axis=1)
+        return dict(loss=loss(p, y), hits=int((p.argmax(1) == y).sum()),
+                    first_loss=loss(joint.sum(axis=2), order[:, 0]))
+
+    a, b = score(old), score(new)
+    accepted = (len(y) >= 500 and b["loss"] < a["loss"] and b["hits"] >= a["hits"]
+                and b["first_loss"] <= a["first_loss"])
+    report = dict(current=cutoff, candidate=new["training"][1], validation=[split, dates[-1]],
+                  races=len(y), metrics=dict(current=a, candidate=b), accepted=accepted)
+    return (new if accepted else None), report
 
 
 if __name__ == "__main__":

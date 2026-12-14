@@ -203,6 +203,18 @@ function motorCard(boats) {
     機力の変化は選手の全国勝率と進入を考慮した着順の伸びを、直近7日とその前の23日で比較した推定値です。プラスは上向き。どちらかが2走未満なら「－」です。</div></details>`;
 }
 
+function scenarioCard(r) {
+  const trial = r.pred_pre?.scenario;
+  if (!trial?.methods?.length || r.hold || r.boats.some(b => b.sub || b.scratched)) return "";
+  const ranked = [...trial.methods].sort((a,b) => b.p - a.p);
+  return `<details class="card scenario"><summary>朝の展開予測　${esc(ranked[0].name)} ${pct(ranked[0].p)}</summary>
+    <div class="sub">決まり手ごとの予測確率と、その展開で最も勝つ可能性が高い枠</div>
+    ${ranked.map(m => `<div class="scenario-row"><span>${esc(m.name)}</span>
+      <meter min="0" max="1" value="${Number(m.p)}" aria-label="${esc(m.name)}"></meter>
+      <b>${pct(m.p)}</b><span>${m.lane ? waku(m.lane) : "－"}</span></div>`).join("")}
+    <div class="sub">朝の番組と過去の成績から6艇の組み合わせを分析。展示情報は含みません。検証中のため買い目には未反映です。学習は${esc(trial.through)}まで。</div></details>`;
+}
+
 function renderRace(jcd, rno) {
   setNav("");
   const v = TODAY && TODAY.venues.find((x) => x.jcd === +jcd);
@@ -263,6 +275,7 @@ function renderRace(jcd, rno) {
       <tr><td></td><td colspan="5" class="reasons">${!r.hold && b.reasons.length ? "根拠: " + b.reasons.map((x) => esc(x.f)).join("・") : ""}</td></tr>`;
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
+  h += scenarioCard(r);
   h += motorCard(boats);
   h += modeSwitch();
   const list = (bt, items) => {
@@ -392,6 +405,7 @@ function summarize(days) {
   // 旧形式の日（朝・直前の区別なし）は「表示していた予想」にだけ入る
   const s = { fin: zero(), pre: zero(), live: zero(), w1: { races: 0, hits: 0, ret: 0 },
     pp: zero(), pl: zero(), pw1: { races: 0, hits: 0, ret: 0 }, hold: 0,
+    mixed: zero(), control: zero(), known: 0, methodHits: 0,
     returns: zero(), baseline: zero(), value: zero(), vh: zero(), vv: zero(), ev120: zero() };
   days.forEach((d) => {
     addAgg(s.fin, { races: d.races, bets: d.bets });
@@ -399,6 +413,12 @@ function summarize(days) {
       addAgg(s.pre, d.pred_pre); addAgg(s.live, d.pred_live); addW1(s.w1, d.waku1);
       addAgg(s.pp, d.paired.pre); addAgg(s.pl, d.paired.live); addW1(s.pw1, d.paired.waku1);
       s.hold += d.hold || 0;
+      if (d.scenario) {
+        addAgg(s.mixed, d.scenario.mixed);
+        addAgg(s.control, d.scenario.base);
+        s.known += d.scenario.known;
+        s.methodHits += d.scenario.hits;
+      }
       addAgg(s.value, d.pred_value);
       addAgg(s.returns, d.pred_return);
       addAgg(s.baseline, d.return_baseline);
@@ -451,6 +471,12 @@ function block(title, days) {
   if (s.pp.races) {
     h += `<div class="sub" style="margin-top:8px">同じレースでの比較（朝予想と直前予想の両方があるレースだけ）</div>
     <table class="stats">${head()}<tbody>${row("朝予想", s.pp)}${row("直前予想", s.pl)}${w1row("1号艇の単勝", s.pw1)}${diffRow(s.pp, s.pl)}</tbody></table>`;
+  }
+  if (s.mixed.races) {
+    h += `<div class="sub" style="margin-top:8px">朝の展開予測の検証（同じレースで比較・返還艇ありを除く）<br>
+      ${s.known ? `最有力の決まり手が一致した割合 ${pct(s.methodHits/s.known)}（${s.methodHits}/${s.known}）<br>` : ""}
+      展開併用は検証用で、表示した買い目の成績には含みません。</div>
+      <table class="stats">${head()}<tbody>${row("朝予想", s.control)}${row("展開併用", s.mixed)}</tbody></table>`;
   }
   if (s.vh.races) {
     h += `<div class="sub" style="margin-top:8px">的中重視 vs 期待値重視（直前オッズが取れた同じレースだけ。期待値重視の的中率は買ったレースが分母）</div>
