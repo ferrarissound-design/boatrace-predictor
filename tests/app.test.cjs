@@ -265,3 +265,16 @@ test("更新失敗時はレースごとに古い予想と前日データを明�
   assert.match(app.innerHTML,/朝の予想を表示/);
   assert.match(app.innerHTML,/前回取得したデータ/);
 });
+
+test("回収率の再計算を実際の成績と区別し、補正した確率を表示",()=>{
+  const {run}=screen(null,{localStorage:{getItem:()=>"return"}});
+  assert.equal(run("validationCard()"),"");
+  const html=run(`var m={points:30,skip:5,roi:105,stress_roi:85};
+    validationCard({as_of:"2026-12-14",days:4,races:10,min_days:14,min_points:1000,current:m,candidate:m,active:false})`);
+  assert.match(html,/従来方式を採用/);
+  assert.match(html,/85.0%/);
+  const card=run(`valueSection({return_method:"calibrated-v1",return_picks:{win:[{
+    combo:"1",p:.25,adjusted_p:.2,odds:8,adjusted_odds:6,ev:1.2}]}})`);
+  assert.match(card,/25.0% → 20.0%/);
+  assert.match(card,/最大3点/);
+});

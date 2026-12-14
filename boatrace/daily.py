@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import http, live, motor, returns
+from . import http, live, motor, return_validation, returns
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -206,7 +206,7 @@ def _show_pre(r: dict):
     r["picks"] = pre["picks"]
 
 
-VALUE_KEYS = ("value_picks", "return_picks", "odds_at", "odds_updated")
+VALUE_KEYS = ("return_method", "value_picks", "return_picks", "odds_at", "odds_updated")
 
 
 def _attach_odds(picks: dict, od: dict):
@@ -265,6 +265,12 @@ def refresh_live(T: dict, pred: Predictor):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         warnings.append(f"回収率重視の履歴を読み込めません: {exc}")
         rates = None
+    sample, report = None, None
+    if rates is not None:
+        try:
+            sample, report = return_validation.validate(DATA / "history", T["date"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
+            warnings.append(f"回収率重視の比較を中止し従来方式を使います: {exc}")
     denied = 0
     for dl, _, _, v, r in targets:
         if not (dl - LIVE_BEFORE <= clock() < dl):
@@ -351,7 +357,15 @@ def refresh_live(T: dict, pred: Predictor):
             continue
         val, od = live_value(T, v, r, res, pred, dl)
         if od is not None:
-            val["return_picks"] = returns.return_picks(val["value_picks"], rates) if rates is not None else None
+            val["return_method"] = None
+            val["return_picks"] = None
+            if report and report["active"]:
+                minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
+                val["return_picks"] = sample.select(val["value_picks"], rates, minutes)
+                val["return_method"] = "calibrated-v1"
+            elif rates is not None:
+                val["return_picks"] = returns.return_picks(val["value_picks"], rates)
+                val["return_method"] = "base"
             _attach_odds(res["picks"], od)
         if val is None:
             # 今回オッズを使えなかった時は、前回（締切前）に作った期待値の買い目を残す
@@ -376,6 +390,7 @@ def refresh_live(T: dict, pred: Predictor):
                                 third_adjustment=res.get("third_adjustment"),
                                 exhibition=used, weather=info["weather"], **val),
                  **val)
+    return report
 
 
 # ------------------------------------------------------------- 当日の結果
@@ -441,6 +456,7 @@ def compact(T: dict) -> dict:
             races.append(dict(jcd=v["jcd"], rno=r["rno"], deadline=r.get("deadline"),
                               hold=bool(r.get("hold")),
                               pre=_combos(pre), live=_combos(lv), value=_combos(vp),
+                              return_method=plv.get("return_method"),
                               return_picks=plv.get("return_picks") if vp is not None else None,
                               value_picks=vp,
                               odds_at=plv.get("odds_at"), odds_updated=plv.get("odds_updated"),
@@ -557,6 +573,7 @@ def settle_day(P: dict) -> bool:
                 rec["return"] = _add(day["pred_return"], _combos(rp), pay[k], ref)
                 _add(day["return_baseline"], vl, pay[k], ref)
                 rec["return_picks"] = rp
+                rec["return_method"] = r.get("return_method")
             rec["value"] = _add(day["pred_value"], vl, pay[k], ref)
             day["paired_value"]["races"] += 1
             _add(day["paired_value"]["live"], lv, pay[k], ref)
@@ -676,6 +693,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
     target = now.date().isoformat()
     tp = DATA / "today.json"
     T = migrate(jload(tp))
+    report = None
     try:
         if os.environ.get("GITHUB_ACTIONS") == "true":  # 手元の3年分のキャッシュは消さない
             prune_cache(now.date())
@@ -722,7 +740,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
                     for v in T["venues"] for r in v["races"] for b in r["boats"]])
             backfill_setsu(T, pred)
             refresh_results(T)
-            refresh_live(T, pred)
+            report = refresh_live(T, pred)
             check(T)
     except Exception:
         errors.append(traceback.format_exc())
@@ -740,7 +758,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
     jsave(tp, T)
     # 成績ページ用の月一覧
     months = sorted(p.stem for p in (DATA / "history").glob("????-??.json"))
-    jsave(DATA / "history" / "index.json", dict(months=months, updated_at=iso(now)))
+    jsave(DATA / "history" / "index.json", dict(months=months, updated_at=iso(now), return_validation=report))
     WORK.mkdir(exist_ok=True)
     (WORK / "errors.txt").write_text("\n".join(errors))
     return T
