@@ -136,7 +136,7 @@ function renderHome() {
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}</span>
-      <span class="pk">${pk}</span>
+      <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${pk}</span>
       <span class="res">${done ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
     </a>`;
   };
@@ -227,15 +227,16 @@ function renderRace(jcd, rno) {
   const boats = [...r.boats].sort((a, b) => a.waku - b.waku);
   const maxP = Math.max(...boats.map((b) => b.p));
   const w = r.weather;
-  let h = `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
+  let h = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
     <span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}
     ${MODE === "hit" && isSteady(r) ? '<span class="tag steady">堅実</span>' : ""}</div>
     <div class="sub">${TODAY.date}　締切 ${r.deadline} ${now >= deadlineDate(TODAY.date, r.deadline) ? "（締切済み）" : ""}　${esc(v.title)}</div>
     <div class="sub">${r.live
-      ? `<span class="tag live">直前情報を反映済み</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
+      ? `<span class="tag live">${r.live_update_failed ? "前回の直前情報" : "直前情報を反映済み"}</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
       : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。展示が終わったレースから締切までに順に更新）`}</div>
+    ${r.live_update_failed && !r.hold ? `<div class="banner warn">直前情報を更新できませんでした。${r.live ? "前回の直前予想" : "朝の予想"}を表示しています。欠場や選手交代にご注意ください。</div>` : ""}
     ${learningInfo((r.live ? r.pred_live : r.pred_pre)?.learning)}
     ${r.hold ? `<div class="banner warn" style="margin-top:6px">${esc(r.hold.reason || HOLD_MSG)}</div>` : ""}
     ${r.result ? `<div style="margin-top:6px">結果 ${combo(r.result.order)} ${r.result.trifecta_yen ? `3連単 ${r.result.trifecta_yen.toLocaleString()}円` : ""} ${esc(r.result.note || "")}</div>` : ""}

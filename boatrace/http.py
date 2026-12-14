@@ -18,6 +18,10 @@ _last = 0.0
 WAIT_403 = 10  # 秒。一時的な 403（前段の Akamai が返すことがある）の後に待つ時間
 
 
+class Forbidden(RuntimeError):
+    """待って取り直しても HTTP 403。"""
+
+
 class NotFound(Exception):
     pass
 
@@ -67,6 +71,8 @@ def get(url: str, cache_path: Path | None = None, retries: int = 3) -> bytes:
             err = RuntimeError(f"HTTP 403 {url}")
             time.sleep(WAIT_403)
             continue
+        if code == 403:
+            raise Forbidden(f"HTTP 403 {url}")
         if code >= 500 or code == 429:
             err = RuntimeError(f"HTTP {code} {url}")
             attempt += 1

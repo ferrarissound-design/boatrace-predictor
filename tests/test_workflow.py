@@ -87,3 +87,22 @@ def test_retrain_cache_is_kept_alive():
         for s in j["steps"]:
             if s.get("uses", "").startswith("actions/cache/restore"):
                 assert s["with"]["fail-on-cache-miss"] is True
+
+
+def test_save_raw_before_partial_failure():
+    steps = daily()[0]["jobs"]["update"]["steps"]
+    restore, save = [next(s for s in steps if s.get("uses", "").startswith("actions/cache/" + k))
+                     for k in ("restore", "save")]
+    assert restore["with"]["key"] == save["with"]["key"]
+    assert restore["with"]["path"] == save["with"]["path"] == "cache"
+    assert restore["with"]["restore-keys"] == "fetch-cache-"
+    run = next(s for s in steps if "boatrace.daily" in s.get("run", ""))
+    commit = next(s for s in steps if "commit_data" in s.get("run", ""))
+    assert steps.index(restore) < steps.index(run) < steps.index(save) < steps.index(commit)
+
+
+def test_weekly_fallback_does_not_break_daily_chain():
+    job = daily()[0]["jobs"]["next"]
+    watch = step(job, "boatrace.refresh_watch")
+    assert watch["continue-on-error"] is True
+    assert job["steps"].index(watch) < job["steps"].index(step(job, "boatrace.chain"))
