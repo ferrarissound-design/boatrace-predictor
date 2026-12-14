@@ -6,7 +6,7 @@ from collections import Counter
 from copy import copy
 from dataclasses import dataclass, field
 
-from . import monitor
+from . import monitor, review
 from .adaptive import Replay
 from .returns import MIN_EV, MIN_HITS, bucket
 
@@ -108,12 +108,22 @@ def validate(history, date):
     start = end - 3 * window  # 評価期間・選別の学習期間・初期の倍率補正
     days = {}
     observed = {}
+    historical = review.archive()
+    timings = {}
     for path in sorted(history.glob("????-??.json")):
         if start.isoformat()[:7] <= path.stem <= date[:7]:
             for day, data in json.loads(path.read_text())["days"].items():
                 if start.isoformat() <= day < date:
                     key = dt.date.fromisoformat(day)
                     observed[key] = data.get("list", [])
+                    if key >= end-window:
+                        archived = historical["days"].get(day)
+                        if archived or data.get("timing"):
+                            timings[day] = archived or data["timing"]
+                        deadlines = historical["deadlines"].get(day, {})
+                        for r in observed[key]:
+                            if not r.get("deadline"):
+                                r["deadline"] = deadlines.get(f'{r.get("j")}-{r.get("r")}')
                     days[key] = [r for r in observed[key] if "vp" in r]
     replay = Replay()
     summaries = {}
@@ -142,7 +152,11 @@ def validate(history, date):
         report[key] = {name: errors[name + "_" + key] / n if n else None for name in ("old", "new")}
         report[key]["n"] = n
     report["adaptive"] = replay.report(policy, approved)
-    report["stability"] = monitor.summary(replay.series)
+    report["stability"] = monitor.summary(replay.diagnostics.rows["adaptive"])
+    report["diagnostics"] = replay.diagnostics.report()
+    if timings:
+        report["timing"] = dict(days=len(timings), restored=len(set(timings) & historical["days"].keys()),
+                                modes=review.timing_report(timings))
     monitor.guard(observed, end, report)
     return sample, report
 

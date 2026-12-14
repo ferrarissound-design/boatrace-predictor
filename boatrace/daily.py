@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import audit, http, live, monitor, motor, publication, return_validation, returns, scenario, signals, venue
+from . import audit, http, live, monitor, motor, publication, return_validation, returns, review, scenario, signals, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -604,7 +604,8 @@ def settle_day(P: dict) -> bool:
         return False
     try:
         verified = audit.verify(DATA / "audit", P)
-        releases = publication.published(DATA, P)
+        timing = review.Timing()
+        releases = publication.published(DATA, P, timing)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         errors.append(f"{P['date']} 予想履歴の検証失敗。照合を保留します: {exc}")
         return False
@@ -636,6 +637,7 @@ def settle_day(P: dict) -> bool:
     if publication.load(DATA, P["date"]):
         day["published"] = {mode: _blank() for mode in ("hit", "value", "return")}
         day["delivery"] = publication.stats(DATA, P["date"])
+        day["timing"] = timing.results({k: (p, refund.get(k, set())) for k, p in pay.items()})
     seen = set()
     for r in P["races"]:
         k = (r["jcd"], r["rno"])

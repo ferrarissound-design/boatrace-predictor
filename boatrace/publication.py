@@ -61,7 +61,7 @@ def lead(data, day):
     return max(120, min(300, p90+45))
 
 
-def published(data, batch):
+def published(data, batch, timing=None):
     """公開時刻は Pages アクションの成功確認後。失敗、締切同時、未記録は含めない。"""
     releases = load(data, batch["date"])
     times = {}
@@ -82,6 +82,8 @@ def published(data, batch):
         for key, r in latest.items():
             if stamp >= audit.deadline(batch["date"], r["deadline"]):
                 continue
+            if timing is not None:
+                timing.observe(key, batch["date"], stamp, r)
             if key not in out or out[key][0] < stamp:
                 out[key] = (stamp, run, r)
 

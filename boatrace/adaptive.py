@@ -6,7 +6,7 @@ from math import log
 
 import numpy as np
 
-from . import monitor
+from . import review
 from .returns import bucket, return_picks
 
 CUTS = (1.10, 1.25, 1.50, 2.00)
@@ -156,7 +156,7 @@ def record_errors(errors, p, prob, base, odds, hit, yen):
 class Replay:
     def __init__(self):
         self.past = {}
-        self.series = []
+        self.diagnostics = review.Diagnostics()
         self.errors = Counter()
         self.calibrated_errors = Counter()
         self.results = {k: Results() for k in ("base", "calibrated", "adaptive")}
@@ -223,15 +223,10 @@ class Replay:
                         record_errors(self.calibrated_errors, p, prob, base, odds, hit, yen)
             self.races += 1
             self.blocked += group in policy.avoid
-            for name, selected in (("base", return_picks(value, policy.rates)),
-                                   ("calibrated", calibrated),
-                                   ("adaptive", picks)):
-                paid = [amounts[bt, x["combo"]] for bt, xs in selected.items() for x in xs]
-                self.results[name].add(paid)
-                if name == "adaptive":
-                    hit = any(amounts[bt, x["combo"]] and (bt, x["combo"]) not in excluded
-                              for bt, xs in selected.items() for x in xs)
-                    self.series.append(monitor.row(day, race, len(paid), sum(paid), hit))
+            methods = dict(base=return_picks(value, policy.rates), calibrated=calibrated, adaptive=picks)
+            self.diagnostics.observe(day, race, methods, amounts, excluded, ranked, group, policy)
+            for name, selected in methods.items():
+                self.results[name].add([amounts[k] for k in review.tickets(selected)])
             for bt in sorted(policy.settings.keys() | self.by_type.keys() | picks.keys()):
                 if bt not in self.by_type:
                     self.by_type[bt] = Results(skip=self.races-1, races=self.races-1)

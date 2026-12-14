@@ -1,9 +1,6 @@
-name: Prepare historical payout checks
+name: Replay confirmed Pages deployments
 on:
   workflow_dispatch:
-  push:
-    branches: [improve/delivery-review]
-    paths: [".github/workflows/review.yml"]
 
 permissions:
   contents: read
@@ -16,6 +13,8 @@ jobs:
       BOATRACE_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,8 +27,9 @@ jobs:
           restore-keys: fetch-cache-
           fail-on-cache-miss: true
       - run: python -m scripts.payout_checks
+      - run: python -m scripts.review_history
       - uses: actions/upload-artifact@v4
         with:
-          name: checks
-          path: work/checks.json
+          name: recovered
+          path: boatrace/recovered.json
           retention-days: 1

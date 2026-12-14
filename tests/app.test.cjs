@@ -382,3 +382,11 @@ test("公開実績は取得時の予想と混ぜず成功率と公開所要時�
       {date:"2026-12-14",attempts:4,successes:3,average:88})`);
   for(const re of [/75.0%/, /平均 88秒/,/的中重視 1点・回収率150.0%/,/締切前に公開/]) assert.match(html,re);
 });
+
+test("公開版の全体と比較可能レースを区別して連敗と除外要因も表示",()=>{
+  const {run}=screen();
+  const report=JSON.parse(fs.readFileSync("docs/review_20261215.json","utf8"));
+  const html=run(`var report38=${JSON.stringify(report)};timingCard(report38)+diagnosisCard(report38)`);
+  for(const re of [/825R/,/620R/,/95%信頼区間/,/103.4%/,/最大連続不的中 46R/,/89点/,/48,910円/,/レース見送り/]) assert.match(html,re);
+  assert.equal(run("timingCard({})+diagnosisCard(null)"),"");
+});

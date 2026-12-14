@@ -653,6 +653,60 @@ function validationCard(report) {
     <details><summary>新方式の採用条件</summary><div class="sub">新方式は確率とオッズを補正して最大3点に絞ります。直近30日で${report.min_days}日以上、両方式とも${report.min_points}点以上、共通の評価対象で的中30件以上が必要です。確率・オッズの誤差と収支が改善し、通常・最大除外の両方で回収率が従来方式と100%を上回ると再計算の条件を満たします。別途、締切前の比較予想も検証します。将来の利益は保証されません。<br>誤差は従来 → 新の順で、小さいほど良好です。${error("予測確率の平均二乗誤差", report.brier, 5)}${error("的中時のオッズの平均絶対誤差", report.mae, 2)}</div></details></div>`;
 }
 
+const reviewRate = v => v == null ? "－" : v.toFixed(1)+"%";
+const reviewCI = pair => pair ? pair.map(v=>v.toFixed(1)).join("〜")+"%" : "日数不足";
+
+function timingCard(report) {
+  const timing = report?.timing;
+  if (!timing) return "";
+  const panels = [["hit","的中重視"],["value","期待値重視"],["return","回収率重視"]].map(([key,title])=>{
+    const m = timing.modes[key];
+    if (!m.covered) return "";
+    const rows = [5,3,1,0].map(t=>{
+      const x = m.paired[t];
+      return `<tr><td>${t ? t+"分前" : "最終"}</td><td>${x.points}</td><td>${reviewRate(x.roi)}</td><td>${reviewCI(x.ci)}</td></tr>`;
+    }).join("");
+    return `<details ${key==="value" ? "open" : ""}><summary>${title}　最終版全体 ${reviewRate(m.roi)}（${m.covered}R）</summary>
+      <div class="sub">4時点すべてで比較できた${m.paired[0].races}Rに限定した成績</div>
+      <table class="stats"><thead><tr><th>締切まで</th><th>点数</th><th>回収率</th><th>95%信頼区間</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+  }).join("");
+  if (!panels) return "";
+  return `<div class="card"><h3>公開時刻別の回収率</h3>
+    <div class="sub">直近30日内の${timing.days}日分（うちGitHubから復元 ${timing.restored}日）。各時点で最後に公開成功を確認した版を使用。最終版全体には途中から予想が出たレースも含みます。</div>
+    ${panels}<div class="sub">同じ版が複数の時点に残る場合があります。区間は日ごとに5,000回再抽出した概算です。購入対象がある日が5日未満なら表示しません。短期間の差から有利な時刻は断定できません。</div></div>`;
+}
+
+function diagnosisCard(report) {
+  const d = report?.diagnostics;
+  if (!d?.methods?.adaptive) return "";
+  const labels = {base:"従来",calibrated:"補正",adaptive:"券種別"};
+  const yen = n => n.toLocaleString()+"円";
+  const roi = (y,n) => reviewRate(n ? y/n : null);
+  const panels = Object.entries(d.methods).map(([key,x])=>{
+    const t = x.totals, s = x.span;
+    const linked = t.linked_n || 0, paid = t.linked_yen || 0;
+    const period = a => esc(a[0].slice(5))+" "+esc(a[1]);
+    return `<details><summary>${labels[key]}　${roi(t.yen,t.n)}（95%信頼区間 ${reviewCI(x.ci)}）</summary>
+      <div class="sub">${x.timed ? `最大連続不的中 ${x.misses}R・連続赤字 ${x.streak}R` : "締切順の記録なし"}
+      ${s ? `<br>${period(s.start)}〜${period(s.end)}の連続不的中で${yen(s.net)}。うち1着艇の重なり ${s.linked}R。` : ""}
+      ${x.worst ? `<br>期間内の最大赤字は${BET_NAMES[x.worst]} ${yen(x.losses[x.worst])}。` : ""}
+      <br>同一券種・組番の重複 ${t.duplicates||0}点。複数点の${t.multi||0}R中、1着艇が重なるのは${t.linked||0}R。
+      <br>重なりあり ${roi(paid,linked)}（${linked}点）／その他 ${roi(t.yen-paid,t.n-linked)}（${t.n-linked}点）</div></details>`;
+  }).join("");
+  const days = Object.keys(d.methods.adaptive.days).sort().reverse().map(day=>{
+    const a = d.methods.adaptive.days[day], b = d.methods.base.days[day];
+    const reasons = {adjustment:"確率・倍率補正", group:"レース見送り", threshold:"券種別下限", limit:"上位3点まで"};
+    const rows = Object.entries(d.removed[day]||{}).map(([k,v]) =>
+      `<tr><td>${reasons[k]}</td><td>${v.n}</td><td>${yen(v.yen)}</td><td>${yen(v.yen-100*v.n)}</td></tr>`).join("");
+    return `<details><summary>${esc(day.slice(5))}　従来 ${roi(b.yen,b.n)} → 券種別 ${roi(a.yen,a.n)}</summary>
+      <div class="sub">券種別は${a.races}R・${a.n}点、的中${a.hit}R、払戻${yen(a.yen)}。うち1着艇の重なりがあるレースは${a.linked||0}R・${a.linked_n||0}点、払戻${yen(a.linked_yen||0)}。</div>
+      ${rows ? `<table class="stats"><thead><tr><th>除外理由</th><th>点数</th><th>払戻</th><th>収支</th></tr></thead><tbody>${rows}</tbody></table>` : ""}</details>`;
+  }).join("");
+  return `<div class="card"><h3>連敗と買い目の集中</h3><div class="sub">3方式を過去の候補で再計算。単勝・2連単・3連単で同じ艇の1着を複数回選ぶと、外れ方が重なります。95%信頼区間は日単位の参考値です。</div>
+    ${panels}<details><summary>従来方式から除外した買い目の日別内訳</summary>
+    <div class="sub">最初に該当した除外理由で分類。表の収支は除外した買い目を各100円で買った場合です。券種別で新たに加わった買い目は含みません。</div>${days}</details></div>`;
+}
+
 function deliveryCard(days, current) {
   const recorded = days.filter(d => d.published);
   const info = current?.attempts ? `<div class="sub">${esc(current.date)} 前回までの公開成功率 ${pct(current.successes/current.attempts)}（${current.successes}/${current.attempts}回）。開始から公開まで平均 ${current.average == null ? "－" : current.average+"秒"}。最終成功 ${fmtTime(current.last)}</div>` : "";
@@ -701,6 +755,8 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += deliveryCard(all, delivery);
+  h += timingCard(report);
+  h += diagnosisCard(report);
   h += monitorCard(report);
   h += adaptiveCard(report);
   h += validationCard(report);

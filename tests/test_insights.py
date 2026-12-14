@@ -1,6 +1,5 @@
 import datetime as dt
 import json
-import shutil
 
 import numpy as np
 import pytest
@@ -78,7 +77,10 @@ def test_wind_and_drop_learning_ignores_late_prices():
 
 
 def test_odds_time_series_and_grade_settlement(env):
-    shutil.copy(DATA / "venue_model.json", env.data)
+    # 日次更新で増える決まり手集計を過去日のテストに持ち込まない。
+    model = daily.jload(DATA / "venue_model.json")
+    model.update(counts={}, days=[])
+    daily.jsave(env.data / "venue_model.json", model)
     env.before[4,1] = before()
     env.before[4,1]["weather"].update(wind_dir_code=3)
     for t, rate in (("09:35", 1.), ("09:50", .6)):
