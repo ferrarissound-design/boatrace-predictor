@@ -3,9 +3,11 @@ import datetime as dt
 import json
 from bisect import bisect_right
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass, field
 
-from .returns import MIN_EV, MIN_HITS, bucket, return_picks
+from .adaptive import Replay
+from .returns import MIN_EV, MIN_HITS, bucket
 
 WINDOW = 30
 MIN_DAYS = 14
@@ -91,51 +93,6 @@ class Sample:
         return selected
 
 
-def evaluate(races, sample, current, candidate, errors):
-    rates = sample.rates()
-    if not rates:
-        return 0
-    count = 0
-    for race in races:
-        minutes = race.get("odds_min")
-        if minutes is None or minutes < 0:
-            continue
-        value = {bt: [dict(combo=c, p=p, odds=o, ev=e) for c, p, o, e, _, _ in items]
-                 for bt, items in race["vp"].items()}
-        scores = {}
-        old = return_picks(value, rates)
-        new = sample.select(value, rates, minutes, scores)
-        count += 1
-        for bt, items in race["vp"].items():
-            for combo, p, _, _, yen, hit in items:
-                if (bt, combo) not in scores or (yen and not hit):
-                    continue
-                calibrated, forecast, original = scores[bt, combo]
-                errors["tickets"] += 1
-                errors["old_brier"] += (p - hit) ** 2
-                errors["new_brier"] += (calibrated - hit) ** 2
-                if hit:
-                    errors["wins"] += 1
-                    errors["old_mae"] += abs(original - yen / 100)
-                    errors["new_mae"] += abs(forecast - yen / 100)
-        for picks, totals in ((old, current), (new, candidate)):
-            chosen = {(bt, x["combo"]) for bt, items in picks.items() for x in items}
-            totals["skip"] += int(not chosen)
-            totals["points"] += len(chosen)
-            for bt, items in race["vp"].items():
-                for c, _, _, _, yen, _ in items:
-                    if (bt, c) in chosen:
-                        totals["yen"] += yen
-                        totals["largest"] = max(totals["largest"], yen)
-    return count
-
-
-def metrics(totals):
-    n, yen = totals["points"], totals["yen"]
-    return dict(points=n, skip=totals["skip"], yen=yen, profit=yen - 100 * n,
-                roi=yen / n if n else None, stress_roi=(yen - totals["largest"]) / n if n else None)
-
-
 def approved(days, old, new, errors):
     return (days >= MIN_DAYS and min(old["points"], new["points"]) >= MIN_POINTS
             and new["roi"] > max(100, old["roi"]) and new["profit"] > old["profit"]
@@ -147,40 +104,40 @@ def approved(days, old, new, errors):
 def validate(history, date):
     end = dt.date.fromisoformat(date)
     window = dt.timedelta(days=WINDOW)
-    start = end - 2 * window
+    start = end - 3 * window  # 評価期間・選別の学習期間・初期の倍率補正
     days = {}
     for path in sorted(history.glob("????-??.json")):
         if start.isoformat()[:7] <= path.stem <= date[:7]:
             for day, data in json.loads(path.read_text())["days"].items():
                 if start.isoformat() <= day < date:
                     days[dt.date.fromisoformat(day)] = [r for r in data.get("list", []) if "vp" in r]
+    replay = Replay()
     summaries = {}
-    old, new, errors = Counter(), Counter(), Counter()
-    evaluated = []
-    races = 0
     for day in sorted(days) + [end]:
-        if day >= end - window:
-            sample = Sample()
-            for past, summary in summaries.items():
-                if past >= day - window:
-                    sample.combine(summary)
-            if day == end:
-                break
-            count = evaluate(days[day], sample, old, new, errors)
-            if count:
-                evaluated.append(day.isoformat())
-                races += count
+        sample = Sample()
+        for past, summary in summaries.items():
+            if past >= day - window:
+                sample.combine(summary)
+        policy = replay.policy(sample, day - window)
+        if day == end:
+            sample = copy(sample)  # policy が参照する集計にはリンクを持たせない
+            sample.policy = policy
+            break
+        replay.evaluate(day, days[day], policy, day >= end - window)
         summaries[day] = Sample()
         for race in days[day]:
             summaries[day].learn(race)
-    current, candidate = metrics(old), metrics(new)
-    report = dict(as_of=date, days=len(evaluated), races=races, current=current, candidate=candidate,
+    errors = replay.calibrated_errors
+    current = replay.results["base"].summary()
+    candidate = replay.results["calibrated"].summary()
+    report = dict(as_of=date, days=replay.days, races=replay.races, current=current, candidate=candidate,
                   min_days=MIN_DAYS, min_points=MIN_POINTS,
-                  active=approved(len(evaluated), current, candidate, errors))
+                  active=approved(replay.days, current, candidate, errors))
     for key, denominator in (("brier", "tickets"), ("mae", "wins")):
         n = errors[denominator]
         report[key] = {name: errors[name + "_" + key] / n if n else None for name in ("old", "new")}
         report[key]["n"] = n
+    report["adaptive"] = replay.report(policy, approved)
     return sample, report
 
 
