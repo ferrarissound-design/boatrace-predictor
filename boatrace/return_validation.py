@@ -107,11 +107,14 @@ def validate(history, date):
     window = dt.timedelta(days=WINDOW)
     start = end - 3 * window  # 評価期間・選別の学習期間・初期の倍率補正
     days = {}
+    observed = {}
     for path in sorted(history.glob("????-??.json")):
         if start.isoformat()[:7] <= path.stem <= date[:7]:
             for day, data in json.loads(path.read_text())["days"].items():
                 if start.isoformat() <= day < date:
-                    days[dt.date.fromisoformat(day)] = [r for r in data.get("list", []) if "vp" in r]
+                    key = dt.date.fromisoformat(day)
+                    observed[key] = data.get("list", [])
+                    days[key] = [r for r in observed[key] if "vp" in r]
     replay = Replay()
     summaries = {}
     for day in sorted(days) + [end]:
@@ -140,7 +143,7 @@ def validate(history, date):
         report[key]["n"] = n
     report["adaptive"] = replay.report(policy, approved)
     report["stability"] = monitor.summary(replay.series)
-    monitor.guard(days, end, report)
+    monitor.guard(observed, end, report)
     return sample, report
 
 

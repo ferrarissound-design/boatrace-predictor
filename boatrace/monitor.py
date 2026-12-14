@@ -78,7 +78,7 @@ def guard(days, end, report):
         if r.get("return"):
             values = list(r["return"].values())
             actual.append(row(day, r, sum(x[0] for x in values), sum(x[1] for x in values), any(x[2] for x in values)))
-        if r.get("verified") and r.get("trial_v1"):
+        if r.get("published_trial"):
             trials.append((day, r))
     report["recorded"] = summary(actual)
     report["verified"] = len(trials)
@@ -86,7 +86,7 @@ def guard(days, end, report):
     for name, target in (("calibrated", report), ("adaptive", report["adaptive"])):
         rows = []
         for d, r in trials:
-            n, paid, _, _, hit = r["trial_v1"][name]
+            n, paid, _, _, hit = r["published_trial"][name]
             rows.append(row(d, r, n, paid, hit))
         stats = summary(rows)
         reasons = []
@@ -96,9 +96,9 @@ def guard(days, end, report):
             reasons.append("締切前の比較記録が7日・200点未満")
         if min(stats["without_day"] or 0, stats["without_venue"] or 0) <= 100:
             reasons.append("1日または1場を除いた収益性が未確認")
-        count = sum(r["trial_v1"][name][3] for _, r in recent)
+        count = sum(r["published_trial"][name][3] for _, r in recent)
         for key in ("base", name):
-            loss = sum(r["trial_v1"][key][2] for _, r in recent)
+            loss = sum(r["published_trial"][key][2] for _, r in recent)
             stats[key + "_brier"] = loss/count if count else None
         if count < 100:
             reasons.append("直近3日の確率比較が100件未満")

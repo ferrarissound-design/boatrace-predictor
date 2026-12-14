@@ -1,0 +1,98 @@
+"""Pages の公開完了を記録し、監査ログから締切前の最終公開版を復元する。"""
+import datetime as dt
+import json
+import math
+import os
+
+from . import audit
+from .config import DATA, JST
+
+
+def load(data, day):
+    path = data / "releases" / f"{day}.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def record(data, run, started, finished, success):
+    today = json.loads((data / "today.json").read_text())
+    date = today.get("target_date") or today["date"]
+    records = load(data, date)
+    if run in records:
+        return
+    head = today.get("audit_head") if not today.get("stale") and today["date"] == date else None
+    # 同じオッズを後続の公開で再送しても、最初に公開できた時刻だけを使う。
+    seen = {k for r in records.values() for k in r.get("quotes", {})}
+    quotes = {}
+    if success and head:
+        for v in today.get("venues", []):
+            for r in v["races"]:
+                if not r.get("odds_at") or r.get("hold"):
+                    continue
+                key = f'{v["jcd"]}-{r["rno"]}-{r["odds_at"]}'
+                if key not in seen:
+                    age = (finished - dt.datetime.fromisoformat(r["odds_at"])).total_seconds()
+                    if age >= 0:
+                        quotes[key] = [round(age), finished < audit.deadline(date, r["deadline"])]
+    records[run] = dict(head=head, ok=success, at=finished.isoformat(), quotes=quotes,
+                        seconds=max(0, round((finished-started).total_seconds())))
+    path = data / "releases" / f"{date}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records, separators=(",", ":")))
+
+
+def stats(data, day):
+    records = load(data, day)
+    successes = [r for r in records.values() if r["ok"]]
+    durations = [r["seconds"] for r in successes]
+    quotes = [q for r in successes for q in r.get("quotes", {}).values()]
+    return dict(attempts=len(records), successes=len(successes), quotes=len(quotes),
+                on_time=sum(early for _, early in quotes),
+                odds_delay=round(sum(age for age, _ in quotes)/len(quotes), 1) if quotes else None,
+                average=round(sum(durations)/len(durations), 1) if durations else None,
+                last=successes[-1]["at"] if successes else None)
+
+
+def lead(data, day):
+    """直近20成功回の90パーセンタイルに、端末再取得と起動の余裕を加える。"""
+    records = [r for offset in (1, 0)
+               for r in load(data, (day-dt.timedelta(days=offset)).isoformat()).values() if r["ok"]]
+    seconds = sorted(r["seconds"] for r in records[-20:])
+    p90 = seconds[math.ceil(.9*len(seconds))-1] if seconds else 150
+    return max(120, min(300, p90+45))
+
+
+def published(data, batch):
+    """公開時刻は Pages アクションの成功確認後。失敗、締切同時、未記録は含めない。"""
+    releases = load(data, batch["date"])
+    times = {}
+    for run, r in releases.items():
+        if r["ok"] and r["head"]:
+            stamp = dt.datetime.fromisoformat(r["at"])
+            times[r["head"]] = min(times.get(r["head"], (stamp, run)), (stamp, run))
+    if not times:
+        return {}
+    out = {}
+
+    def on_entry(head, latest, stored):
+        if head not in times:
+            return
+        stamp, run = times.pop(head)
+        if stamp < stored:
+            raise ValueError("公開完了が予想保存より前です")
+        for key, r in latest.items():
+            if stamp >= audit.deadline(batch["date"], r["deadline"]):
+                continue
+            if key not in out or out[key][0] < stamp:
+                out[key] = (stamp, run, r)
+
+    audit.read(data / "audit", batch, on_entry)
+    if times:
+        raise ValueError("公開記録に対応する予想がありません")
+    return out
+
+
+if __name__ == "__main__":
+    finished = dt.datetime.now(JST)
+    started = dt.datetime.fromtimestamp(int(os.environ["DEPLOY_STARTED"]), JST)
+    record(DATA, os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"],
+           started, finished, os.environ["PUBLISHED"] == "true")

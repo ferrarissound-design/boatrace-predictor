@@ -130,6 +130,7 @@ function renderHome() {
   const row = ({ v, r, t }, showVenue) => {
     const done = t <= now;
     const soon = !done && t - now < 30 * 60e3;
+    const age = staleRace(r,now);
     const pk = r.hold
       ? '<span class="tag hold">予想保留</span> <span class="sub">選手交代</span>'
       : MODE !== "hit" ? valueLabel(r, done) : hitLabel(r);
@@ -138,6 +139,7 @@ function renderHome() {
       <span class="dl">${r.deadline}</span>
       <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${confidence(r)}${pk}</span>
       <span class="res">${done ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
+      ${age ? `<span class="tag hold age">${age}</span>` : ""}
     </a>`;
   };
   let h = statusBanner(T) + modeSwitch() + filterBar(all, now);
@@ -301,6 +303,7 @@ function renderRace(jcd, rno) {
   const boats = [...r.boats].sort((a, b) => a.waku - b.waku);
   const maxP = Math.max(...boats.map((b) => b.p));
   const w = r.weather;
+  const age = staleRace(r,now);
   let h = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
     ${confidence(r)}<span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
@@ -310,6 +313,7 @@ function renderRace(jcd, rno) {
     <div class="sub">${r.live
       ? `<span class="tag live">${r.live_update_failed ? "前回の直前情報" : "直前情報を反映済み"}</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
       : `<span class="tag">直前情報は未反映</span>（番組表だけの予想。展示が終わったレースから締切までに順に更新）`}</div>
+    ${age ? `<div class="banner warn">${age}。最新の情報と異なる場合があります。</div>` : ""}
     ${r.live_update_failed && !r.hold ? `<div class="banner warn">直前情報を更新できませんでした。${r.live ? "前回の直前予想" : "朝の予想"}を表示しています。欠場や選手交代にご注意ください。</div>` : ""}
     ${learningInfo((r.live ? r.pred_live : r.pred_pre)?.learning)}
     ${r.hold ? `<div class="banner warn" style="margin-top:6px">${esc(r.hold.reason || HOLD_MSG)}</div>` : ""}
@@ -533,7 +537,7 @@ function totalReturn(label, a) {
 function block(title, days) {
   const s = summarize(days);
   let h = `<div class="card"><h3>${title}</h3><table class="stats">${head()}<tbody>
-    ${row("表示した予想", s.fin)}
+    ${row("取得時の予想", s.fin)}
     ${s.pre.races ? row("朝予想", s.pre) : ""}
     ${s.live.races ? row("直前予想", s.live) : ""}
     ${s.value.races ? row("期待値重視", s.value, true) : ""}
@@ -576,8 +580,8 @@ async function renderStats() {
     const months = await Promise.all(idx.months.map(m => getJSON(`data/history/${m}.json`, source)));
     if (id !== view) return;
     const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
-    $app.innerHTML = notice + (months.length ? statsHTML(months, idx.return_validation)
-      : '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
+    $app.innerHTML = notice + (months.length ? statsHTML(months, idx.return_validation, idx.delivery)
+      : deliveryCard([],idx.delivery) + '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
   } catch {
     if (id !== view) return;
     $app.innerHTML = '<div class="empty" role="alert">成績を読み込めませんでした。<br><button id="retry">もう一度読み込む</button></div>';
@@ -608,8 +612,8 @@ function monitorCard(report) {
   const guard = (label, s) => `<details><summary>${label}　${s.reasons.length ? "見合わせ" : "条件達成"}</summary>
     <div class="sub">締切前の比較予想 ${s.points}点、回収率 ${rate(s.roi)}。直近3日の比較 ${s.count}件。<br>${s.reasons.map(esc).join("<br>")}</div></details>`;
   return `<div class="card"><h3>収益の安定性と自動切り替え</h3>
-    <div class="sub">${esc(report.as_of)} 時点の回収率重視は${names[report.method]}方式。直近30日、各100円換算。締切前の履歴と照合した比較予想は${report.verified}レースです。</div>
-    ${risk("回収率重視の記録",report.recorded)}${risk("券種別の再計算",report.stability)}
+    <div class="sub">${esc(report.as_of)} 時点の回収率重視は${names[report.method]}方式。直近30日、各100円換算。締切前に公開した比較予想は${report.verified}レースです。</div>
+    ${risk("取得時の回収率重視",report.recorded)}${risk("券種別の再計算",report.stability)}
     ${guard("補正方式",report.forward)}${guard("券種別方式",report.adaptive.forward)}
     <div class="sub">連続赤字と最大下落額は締切時刻があるレースのみ。見送りを除き、全券種の収支を合算。最大下落額は累積収支の最高値からその後の最安値までの差です。直近の確率誤差が従来方式を上回った方式は採用を停止します。</div></div>`;
 }
@@ -649,27 +653,69 @@ function validationCard(report) {
     <details><summary>新方式の採用条件</summary><div class="sub">新方式は確率とオッズを補正して最大3点に絞ります。直近30日で${report.min_days}日以上、両方式とも${report.min_points}点以上、共通の評価対象で的中30件以上が必要です。確率・オッズの誤差と収支が改善し、通常・最大除外の両方で回収率が従来方式と100%を上回ると再計算の条件を満たします。別途、締切前の比較予想も検証します。将来の利益は保証されません。<br>誤差は従来 → 新の順で、小さいほど良好です。${error("予測確率の平均二乗誤差", report.brier, 5)}${error("的中時のオッズの平均絶対誤差", report.mae, 2)}</div></details></div>`;
 }
 
-function statsHTML(months, report) {
+function deliveryCard(days, current) {
+  const recorded = days.filter(d => d.published);
+  const info = current?.attempts ? `<div class="sub">${esc(current.date)} 前回までの公開成功率 ${pct(current.successes/current.attempts)}（${current.successes}/${current.attempts}回）。開始から公開まで平均 ${current.average == null ? "－" : current.average+"秒"}。最終成功 ${fmtTime(current.last)}</div>` : "";
+  const delay = current?.quotes ? `<div class="sub">オッズ取得から初回公開まで平均 ${current.odds_delay}秒。公開した${current.quotes}件のうち締切前は${current.on_time}件。</div>` : "";
+  if (!recorded.length && !info) return "";
+  const modes = [["hit","的中重視"],["value","期待値重視"],["return","回収率重視"]];
+  const totals = modes.map(([key,label]) => {
+    const agg = zero();
+    recorded.forEach(d => addAgg(agg,d.published[key]));
+    return [label,agg];
+  });
+  return `<div class="card"><h3>締切前に公開できた予想</h3>${info}${delay}
+    ${recorded.length ? `<div class="sub">公開記録のある${recorded.length}日間・各100円換算<br>${totals.map(([label,a]) => totalReturn(label,a)).join("<br>")}</div>
+    <table class="stats">${head()}<tbody>${totals.map(([label,a]) => row(label,a,true)).join("")}</tbody></table>` : '<div class="sub">公開後、翌日の結果照合から集計します。</div>'}
+    <div class="sub">締切より前にGitHub Pagesの公開成功を確認した最後の版で集計。未公開・保留は除外します。端末への到着時刻とは異なります。</div></div>`;
+}
+
+function staleRace(r, now) {
+  const left = deadlineDate(TODAY.date,r.deadline) - now;
+  if (r.hold || left <= 0 || r.result) return "";
+  const messages = [];
+  if (r.live && r.live_at && now-Date.parse(r.live_at) >= 10*60000) messages.push("直前予想が10分以上前");
+  if (!r.live && left <= 5*60000) messages.push("朝予想のみ");
+  if (r.odds_at) {
+    const source = /^\d\d:\d\d$/.test(r.odds_updated) ? deadlineDate(TODAY.date,r.odds_updated) : Infinity;
+    if (now-Math.min(source,Date.parse(r.odds_at)) >= 5*60000) messages.push("オッズが5分以上前");
+  }
+  return messages.join("・");
+}
+
+function pollingInterval(now) {
+  const [name,j,rno] = page();
+  const near = name !== "stats" && !TODAY?.stale && TODAY?.venues.some(v =>
+    (name !== "race" || v.jcd === +j) && v.races.some(r => {
+      if (r.result || (name === "race" && r.rno !== +rno)) return false;
+      const remaining = deadlineDate(TODAY.date,r.deadline) - now;
+      return remaining > 0 && remaining <= 10*60000;
+    }));
+  return near ? 30000 : 300000;
+}
+
+function statsHTML(months, report, delivery) {
   const days = {};
   months.forEach((M) => Object.assign(days, M.days));
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
+  h += deliveryCard(all, delivery);
   h += monitorCard(report);
   h += adaptiveCard(report);
   h += validationCard(report);
   h += block(`通算 ${all.length}日`, all);
   months.slice().reverse().forEach((M) => { h += block(`${M.month}`, Object.values(M.days)); });
   const dk = Object.keys(days).sort().reverse().slice(0, 31);
-  h += `<div class="card"><h3>日別（直近31日・表示した予想）</h3><table class="stats">${head()}<tbody>${dk.map((d) => row(d.slice(5), summarize([days[d]]).fin)).join("")}</tbody></table></div>`;
+  h += `<div class="card"><h3>日別（直近31日・取得時の予想）</h3><table class="stats">${head()}<tbody>${dk.map((d) => row(d.slice(5), summarize([days[d]]).fin)).join("")}</tbody></table></div>`;
   h += `<div class="sub" style="padding:0 4px">点数は単勝1・複勝1・2連単3・2連複3・3連単6点/レース。返還は100円戻りとして計算。
-    「表示した予想」は締切時点で画面に出ていた予想（直前予想があればそれ）。朝予想・直前予想はそれぞれ作った時点の予想で、締切後に作り直したものは含まない。<br>
+    「取得時の予想」は締切前に取得した情報で作った最終予想（直前予想があればそれ）。朝予想・直前予想はそれぞれ作った時点の予想で、締切後に作り直したものは含まない。<br>
     期待値重視は締切前に取った直前オッズで選んだ買い目（点数は上限で、見送りあり）。払戻は確定オッズなので、選んだ時のオッズとは違うことがある。</div>`;
   return h;
 }
 
 // 起動と表示中の更新
-let warning = "", loading = false;
+let warning = "", loading = false, lastRequest = 0, renderedPage = "";
 function showFreshness() {
   const el = document.getElementById("updated");
   const ok = TODAY?.fetched_at || TODAY?.updated_at;
@@ -685,13 +731,20 @@ const page = () => location.hash.replace(/^#\/?/, "").split("/");
 function renderToday() {
   const [name, venue, race] = page();
   if (name === "stats") return;
+  const key = TODAY?.date + location.hash;
+  const panels = () => Array.from($app.querySelectorAll?.("details") || []);
+  const label = el => el.querySelector("summary").textContent.split("　")[0];
+  const opened = new Set(key === renderedPage ? panels().filter(el=>el.open).map(label) : []);
   if (name === "race") renderRace(venue, race);
   else renderHome();
+  renderedPage = key;
+  for (const panel of panels()) if (opened.has(label(panel))) panel.open = true;
 }
 
 async function load() {
   if (loading) return;
   loading = true;
+  lastRequest = Date.now();
   const source = {};
   try {
     const data = await getJSON("data/today.json", source);
@@ -724,7 +777,7 @@ function route() {
   window.scrollTo(0, 0);
 }
 
-// 締切は端末の時計で毎分判定。公開JSONの再取得は5分ごと。
+// 締切は端末の時計で毎分判定。公開JSONは表示中の締切10分前から30秒ごとに確認。
 function tick() {
   if (document.visibilityState === "visible") {
     showFreshness();
@@ -747,7 +800,12 @@ document.addEventListener("visibilitychange", () => {
     load();
   }
 });
-setInterval(() => { if (document.visibilityState === "visible") load(); }, 300000);
+setInterval(() => {
+  const now = Date.now();
+  if (document.visibilityState !== "visible") return;
+  const interval = pollingInterval(now);
+  if (interval === 30000 || now-lastRequest >= interval-500) load();
+}, 30000);
 setTimeout(tick, 60000 - Date.now() % 60000);
 if (page()[0] === "stats") renderStats();
 load();

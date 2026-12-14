@@ -30,7 +30,7 @@ def test_fallback_for_degradation_and_outlier():
     days = {}
     for offset in range(1, 8):
         days[end-dt.timedelta(days=offset)] = [
-            dict(j=j, verified=True, trial_v1={name: [15, 1800, 2., 30, True] for name in monitor.METHODS})
+            dict(j=j, verified=True, published_trial={name: [15, 1800, 2., 30, True] for name in monitor.METHODS})
             for j in [1, 2]]
 
     def decide():
@@ -40,14 +40,14 @@ def test_fallback_for_degradation_and_outlier():
 
     assert decide() == "adaptive"
     latest = days[end-dt.timedelta(days=1)][0]
-    latest["trial_v1"]["adaptive"][2] = 5
+    latest["published_trial"]["adaptive"][2] = 5
     assert decide() == "calibrated"
-    latest["trial_v1"]["calibrated"][2] = 6
+    latest["published_trial"]["calibrated"][2] = 6
     assert decide() == "base"
     for day, races in days.items():
         for r in races:
             for model in monitor.METHODS:
-                r["trial_v1"][model][:3] = [15, 10000 if r["j"] == 1 else 900, 2.]
+                r["published_trial"][model][:3] = [15, 10000 if r["j"] == 1 else 900, 2.]
     assert decide() == "base"
 
 

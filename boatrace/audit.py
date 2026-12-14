@@ -37,7 +37,7 @@ def deadline(date, time):
     return dt.datetime.fromisoformat(date).replace(tzinfo=JST) + dt.timedelta(hours=h, minutes=m)
 
 
-def read(folder, batch):
+def read(folder, batch, on_entry=None):
     path = folder / (batch["date"] + ".jsonl")
     head = None
     latest = {}
@@ -51,6 +51,8 @@ def read(folder, batch):
                     raise ValueError("予想履歴の順序または時刻が不正")
                 head = digest(entry)
                 latest[r["jcd"], r["rno"]] = r
+                if on_entry:
+                    on_entry(head, latest, dt.datetime.fromisoformat(entry["at"]))
     if batch.get("audit_head") != head:
         raise ValueError("予想履歴のハッシュ不一致")
     return latest

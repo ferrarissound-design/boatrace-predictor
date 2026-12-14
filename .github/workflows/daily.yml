@@ -50,6 +50,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
+      - name: 公開処理の開始時刻を保存
+        run: echo "DEPLOY_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           # 起動した時点のコミットではなく、いまの最新から始める。
@@ -65,6 +67,7 @@ jobs:
 
       # 取得済みファイルを次の実行に引き継ぐ（同じファイルを二度取りしない）
       - uses: actions/cache/restore@v4
+        id: restore
         with:
           path: cache
           key: fetch-cache-${{ github.run_id }}-${{ github.run_attempt }}
@@ -80,23 +83,23 @@ jobs:
           BOATRACE_RUSH: ${{ inputs.rush }}
         run: python -m boatrace.daily
 
-      # 直前情報の一部失敗や公開エラーで、取得済みの番組表・成績まで失わないよう先に保存する
-      - uses: actions/cache/save@v4
-        with:
-          path: cache
-          key: fetch-cache-${{ github.run_id }}-${{ github.run_attempt }}
-
       # push できなければ失敗にして、以降のデプロイもしない（git にないデータを公開しない）
       - name: データをコミット
+        id: commit
         run: scripts/commit_data.sh "${GITHUB_REF_NAME}"
 
       - name: 公開するJSONが読めることを確かめる
         run: python -c "import json, pathlib; [json.loads(p.read_text()) for p in pathlib.Path('site/data').rglob('*.json')]"
 
+      - name: 配信用ファイルを準備
+        run: |
+          mkdir -p "$RUNNER_TEMP/pages/data"
+          cp -r site/{*.html,*.js,*.css,*.webmanifest,robots.txt,icons} "$RUNNER_TEMP/pages/"
+          cp -r site/data/{today.json,history} "$RUNNER_TEMP/pages/data/"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: ${{ runner.temp }}/pages
           name: github-pages-${{ github.run_attempt }}
       # アップロード直後は、成果物の一覧にまだ出てこないことがある。
       # 12/7〜8 に deploy-pages が「Found 0 artifact(s)」で5回失敗した（アップロード完了の0.4秒後に探していた）。
@@ -126,6 +129,21 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
+
+      # 公開した版のハッシュと成功確認時刻は次の回から参照できる。失敗時も記録する。
+      - name: 公開結果と所要時間を記録
+        if: ${{ !cancelled() && steps.commit.outcome == 'success' }}
+        env:
+          PUBLISHED: ${{ steps.deploy.outcome == 'success' || steps.deploy_retry.outcome == 'success' }}
+        run: |
+          python -m boatrace.publication
+          scripts/commit_data.sh "${GITHUB_REF_NAME}"
+
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        with:
+          path: cache
+          key: fetch-cache-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: 取得・検証の失敗があればActionsを失敗にする
         run: |

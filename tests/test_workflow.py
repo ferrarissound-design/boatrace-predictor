@@ -89,7 +89,7 @@ def test_retrain_cache_is_kept_alive():
                 assert s["with"]["fail-on-cache-miss"] is True
 
 
-def test_save_raw_before_partial_failure():
+def test_save_raw_even_after_partial_failure():
     steps = daily()[0]["jobs"]["update"]["steps"]
     restore, save = [next(s for s in steps if s.get("uses", "").startswith("actions/cache/" + k))
                      for k in ("restore", "save")]
@@ -98,7 +98,12 @@ def test_save_raw_before_partial_failure():
     assert restore["with"]["restore-keys"] == "fetch-cache-"
     run = next(s for s in steps if "boatrace.daily" in s.get("run", ""))
     commit = next(s for s in steps if "commit_data" in s.get("run", ""))
-    assert steps.index(restore) < steps.index(run) < steps.index(save) < steps.index(commit)
+    receipt = next(s for s in steps if "boatrace.publication" in s.get("run", ""))
+    retry = next(s for s in steps if s.get("id") == "deploy_retry")
+    assert steps.index(restore) < steps.index(run) < steps.index(commit) < steps.index(retry)
+    assert steps.index(retry) < steps.index(receipt) < steps.index(save)
+    assert "!cancelled()" in save["if"] and "!cancelled()" in receipt["if"]
+    assert "steps.deploy_retry.outcome" in receipt["env"]["PUBLISHED"]
 
 
 def test_weekly_fallback_does_not_break_daily_chain():
