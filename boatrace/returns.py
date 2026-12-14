@@ -24,6 +24,9 @@ def factors(history, date):
             if not start <= day < date:
                 continue
             for race in data.get("list", []):
+                minutes = race.get("odds_min")
+                if minutes is not None and minutes < 0:
+                    continue
                 for bt, items in race.get("vp", {}).items():
                     for _, _, odds, ev, yen, hit in items:
                         if hit and odds > 0:

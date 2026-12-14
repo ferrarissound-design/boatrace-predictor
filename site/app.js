@@ -318,6 +318,7 @@ function learningInfo(info) {
 // 期待値重視の買い目（期待値 = 予測確率 × 直前オッズ）
 function valueSection(r) {
   const adjusted = MODE === "return";
+  const calibrated = adjusted && r.return_method === "calibrated-v1";
   const title = adjusted ? "回収率重視" : "期待値重視";
   const vp = valueOf(r);
   if (!vp) {
@@ -329,8 +330,8 @@ function valueSection(r) {
     const items = vp[bt] || [];
     const mark = hv && items.length ? (hv[bt] ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "";
     return `<div class="card"><h3>${BET_NAMES[bt]}${mark}</h3>${items.length
-      ? items.map((x) => `<div class="pick"><span class="c">${combo(x.combo)}</span><span class="vp"><span class="sub">${x.odds.toFixed(1)}倍${adjusted ? ` → ${x.adjusted_odds.toFixed(2)}倍<br>` : "・"}${pct(x.p)}</span> <b>${evPct(x.ev)}</b></span></div>`).join("")
-      : '<div class="sub">妙味なし（見送り）</div>'}</div>`;
+      ? items.map((x) => `<div class="pick"><span class="c">${combo(x.combo)}</span><span class="vp"><span class="sub">${x.odds.toFixed(1)}倍${adjusted ? ` → ${x.adjusted_odds.toFixed(2)}倍<br>` : "・"}${pct(x.p)}${calibrated && x.adjusted_p != null ? ` → ${pct(x.adjusted_p)}` : ""}</span> <b>${evPct(x.ev)}</b></span></div>`).join("")
+      : '<div class="sub">見送り</div>'}</div>`;
   };
   const best = bestValue(vp);
   return `<h2>${title}の買い目${best ? `（最大 ${adjusted ? "補正後の" : ""}期待値${evPct(best.ev)}）` : "（すべて見送り）"}</h2>
@@ -338,7 +339,9 @@ function valueSection(r) {
     ${adjusted ? '<div class="card sub">試験運用中。取得オッズ → 補正後の想定オッズ、予測確率、補正後の期待値を表示します。実際の回収率は保証されません。</div>' : ""}
     <div class="picks">${card("win")}${card("place")}${card("exacta")}${card("quinella")}</div>
     <div class="picks" style="margin-top:8px">${card("trifecta")}
-    <div class="card sub">${adjusted
+    <div class="card sub">${calibrated
+      ? "予測確率とオッズの補正前 → 補正後を表示しています。前日までの的中実績と締切までの時間、オッズ帯を考慮し、補正後の期待値が110%以上で十分な記録がある買い目から全券種合計で最大3点を選びます。"
+      : adjusted
       ? "期待値重視の候補から、補正後の期待値が110%以上の組だけを選びます。前日までの30日間で券種・期待値帯ごとに的中時の払戻額と取得オッズを比較し、下落分を割り引きます。的中例が10件未満の区分は見送ります。"
       : `期待値 = 予測確率 × オッズ。100%以上の組を期待値の高い順に、単勝1・複勝1・2連単3・2連複3・3連単6点まで。<br>
     予測確率が単勝5%・複勝10%・2連単2%・2連複3%・3連単0.8%未満の組は、ぶれが大きいので除外。<br>
@@ -475,7 +478,7 @@ async function renderStats() {
     const months = await Promise.all(idx.months.map(m => getJSON(`data/history/${m}.json`, source)));
     if (id !== view) return;
     const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
-    $app.innerHTML = notice + (months.length ? statsHTML(months)
+    $app.innerHTML = notice + (months.length ? statsHTML(months, idx.return_validation)
       : '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
   } catch {
     if (id !== view) return;
@@ -484,12 +487,27 @@ async function renderStats() {
   }
 }
 
-function statsHTML(months) {
+function validationCard(report) {
+  if (!report || !report.days) return "";
+  const rate = n => n == null ? "－" : n.toFixed(1) + "%";
+  const error = (label, metric, digits) => metric?.n
+    ? `<br>${label}（${metric.n}件） ${metric.old.toFixed(digits)} → ${metric.new.toFixed(digits)}` : "";
+  const row = (label, m) => `<tr><td>${label}</td><td>${m.points.toLocaleString()}点</td><td>${m.skip}</td><td>${rate(m.roi)}</td><td>${rate(m.stress_roi)}</td></tr>`;
+  return `<div class="card"><h3>回収率重視の検証</h3>
+    <div class="sub">${esc(report.as_of)} 時点で${report.active ? "新方式" : "従来方式"}を採用。前日までの${report.days}日・${report.races}レースを各100円で再計算した参考値です。</div>
+    <table class="stats"><thead><tr><th>方式</th><th>点数</th><th>見送り</th><th>回収率</th><th>最大除外</th></tr></thead>
+    <tbody>${row("従来", report.current)}${row("新", report.candidate)}</tbody></table>
+    <div class="sub">見送りは買い目がないレース数。最大除外は購入額を変えず、各方式で最大の払戻1件を差し引いた回収率です。</div>
+    <details><summary>新方式の採用条件</summary><div class="sub">新方式は確率とオッズを補正して最大3点に絞ります。直近30日で${report.min_days}日以上、両方式とも${report.min_points}点以上、共通の評価対象で的中30件以上が必要です。確率・オッズの誤差と収支が改善し、通常・最大除外の両方で回収率が従来方式と100%を上回ると採用します。将来の利益は保証されません。<br>誤差は従来 → 新の順で、小さいほど良好です。${error("予測確率の平均二乗誤差", report.brier, 5)}${error("的中時のオッズの平均絶対誤差", report.mae, 2)}</div></details></div>`;
+}
+
+function statsHTML(months, report) {
   const days = {};
   months.forEach((M) => Object.assign(days, M.days));
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
+  h += validationCard(report);
   h += block(`通算 ${all.length}日`, all);
   months.slice().reverse().forEach((M) => { h += block(`${M.month}`, Object.values(M.days)); });
   const dk = Object.keys(days).sort().reverse().slice(0, 31);
