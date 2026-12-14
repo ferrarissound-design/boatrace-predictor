@@ -165,4 +165,6 @@ class Diagnostics:
                              losses=self.losses[name], worst=worst if worst and self.losses[name][worst]<0 else None,
                              ci=interval({d:(x["n"],x["yen"]) for d,x in days.items()}),
                              days=dict(days))
-        return dict(methods=out, removed=dict(self.removed))
+        order = ("adjustment", "group", "threshold", "limit")
+        removed = {d: {k: stats[k] for k in order if k in stats} for d, stats in self.removed.items()}
+        return dict(methods=out, removed=removed)
