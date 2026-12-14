@@ -112,3 +112,4 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .rank-C { background:#eef0f4; color:#505c70; }
 .odds-scroll { overflow-x:auto; }
 .odds-scroll td, .odds-scroll th { white-space:nowrap; padding:5px; }
+.race-row .age { grid-column: 1 / -1; justify-self: start; white-space: normal; }

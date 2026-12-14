@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import http, live, motor, return_validation, returns, scenario, signals, venue
+from . import audit, http, live, monitor, motor, publication, return_validation, returns, scenario, signals, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -211,6 +211,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
+                          uncertainty=audit.uncertainty(res["p"], [local["p"]] if local else []),
                           local=local, confidence=grade, scenario=res.get("scenario"), learning=res.get("learning"), motor_model=res.get("motor_model"),
                           places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
@@ -230,7 +231,7 @@ def _show_pre(r: dict):
     r["picks"] = pre["picks"]
 
 
-VALUE_KEYS = ("return_method", "value_picks", "return_picks", "odds_at", "odds_updated")
+VALUE_KEYS = ("trial", "return_method", "value_picks", "return_picks", "odds_at", "odds_updated")
 
 
 def _attach_odds(picks: dict, od: dict):
@@ -301,7 +302,11 @@ def refresh_live(T: dict, pred: Predictor):
     rush = os.getenv("BOATRACE_RUSH") == "true"
     attempts = 0
     denied = 0
+    publish_by = None
     for dl, _, _, v, r in targets:
+        # 次の場の展示・オッズを待つ間に、取得済みの直前予想の公開が遅れるのを防ぐ。
+        if publish_by and clock() >= publish_by:
+            break
         if not (dl - LIVE_BEFORE <= clock() < dl):
             continue
         if rush:
@@ -355,6 +360,7 @@ def refresh_live(T: dict, pred: Predictor):
                          live=False, live_at=None, pred_live=None,
                          **{k: None for k in VALUE_KEYS})
                 _show_pre(r)
+                publish_by = publish_by or dl - dt.timedelta(seconds=90)
                 continue
             for w in subs:
                 b = by_w[w]
@@ -397,20 +403,26 @@ def refresh_live(T: dict, pred: Predictor):
         if changed:
             r.pop("odds_history", None)
             r.pop("drop_risk", None)
-        val, od = live_value(T, v, r, res, pred, dl)
+        # 展示の取得中に予算を使い切った場合も、取得済みの展示は反映する。
+        if publish_by and clock() >= publish_by:
+            val, od = None, None
+        else:
+            val, od = live_value(T, v, r, res, pred, dl)
+        publish_by = publish_by or dl - dt.timedelta(seconds=55)
         if od is not None:
+            publish_by = min(publish_by, dl - dt.timedelta(seconds=90))
             watch = {bt: val["value_picks"][bt] + res["picks"][bt] for bt in BETS}
             trail = signals.snapshot(r.get("odds_history", []), val["odds_at"], od["updated"], watch, od)
             r["odds_history"] = trail
             r["drop_risk"] = signals.risk(trail, dl, history)
             val["return_method"] = None
             val["return_picks"] = None
+            minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
+            val["trial"] = monitor.forecast(sample, val["value_picks"], minutes) if getattr(sample, "policy", None) else None
             if report and report.get("adaptive", {}).get("active"):
-                minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
                 val["return_picks"], _, _ = sample.policy.select(val["value_picks"], minutes)
                 val["return_method"] = "adaptive-v2"
             elif report and report["active"]:
-                minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
                 val["return_picks"] = sample.select(val["value_picks"], rates, minutes)
                 val["return_method"] = "calibrated-v1"
             elif rates is not None:
@@ -433,11 +445,12 @@ def refresh_live(T: dict, pred: Predictor):
         if refs and pre.get("local"):
             refs.append(pre["local"]["p"])
         wind = signals.wind_prediction(history, v["jcd"], info["weather"], res["p"])
+        uncertainty = audit.uncertainty(res["p"], refs + ([wind["p"]] if wind and wind.get("p") else []))
         r.pop("live_update_failed", None)
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
-                 pred_live=dict(wind_model=wind, confidence=signals.rank(res["p"], refs), at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
+                 pred_live=dict(uncertainty=uncertainty, wind_model=wind, confidence=signals.rank(res["p"], refs), at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
                                 learning=res.get("learning"), motor_model=res.get("motor_model"),
                                 places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
@@ -510,6 +523,9 @@ def compact(T: dict) -> dict:
             races.append(dict(jcd=v["jcd"], rno=r["rno"], deadline=r.get("deadline"),
                               hold=bool(r.get("hold")),
                               pre=_combos(pre), live=_combos(lv), value=_combos(vp),
+                              pre_p=(r.get("pred_pre") or {}).get("p"), live_model=plv.get("model"),
+                              uncertainty=(plv or r.get("pred_pre") or {}).get("uncertainty"),
+                              trial=plv.get("trial"),
                               return_method=plv.get("return_method"),
                               return_picks=plv.get("return_picks") if vp is not None else None,
                               value_picks=vp,
@@ -525,7 +541,8 @@ def compact(T: dict) -> dict:
                               pre_at=(r.get("pred_pre") or {}).get("at"),
                               live_at=plv.get("at"),
                               model=(r.get("pred_pre") or {}).get("model")))
-    return dict(schema=SCHEMA, date=T["date"], races=races)
+    return dict(schema=SCHEMA, date=T["date"], races=races, audit_head=T.get("audit_head"),
+                audit_late=T.get("audit_late", []))
 
 
 def _blank():
@@ -551,6 +568,31 @@ def _add(agg: dict, picks: dict, pay: dict, refund: set) -> dict:
     return rec
 
 
+def _value_results(detail, pay, ref):
+    return {
+        bt: [[x["combo"], x["p"], x["odds"], x["ev"], settle(bt, x["combo"], pay, ref),
+              int(winning_payout(bt, x["combo"], pay) > 0)] for x in detail[bt]]
+        for bt in BETS if detail.get(bt)
+    }
+
+
+def _score_public(day, rec, release, pay, ref):
+    stamp, run, version = release
+    rec["published"] = dict(at=iso(stamp), run=run, hold=version["hold"])
+    if version["hold"]:
+        return
+    out = day["published"]
+    for mode, picks in (("hit", version["live"] or version["pre"]),
+                        ("value", _combos(version["value_picks"])),
+                        ("return", _combos(version["return_picks"]))):
+        if picks is not None:
+            rec["published"][mode] = _add(out[mode], picks, pay, ref)
+    trial = version.get("trial")
+    if trial and trial.get("version") == 1 and version["value_picks"] is not None:
+        vp = _value_results(version["value_picks"], pay, ref)
+        rec["published_trial"] = monitor.score(trial, vp)
+
+
 def settle_day(P: dict) -> bool:
     d = dt.date.fromisoformat(P["date"])
     tk = read_text("K", d)
@@ -559,6 +601,12 @@ def settle_day(P: dict) -> bool:
     races, entries = parse_k(tk, P["date"])
     if not races or not entries:
         errors.append(f"{P['date']} の競走成績を解析できませんでした。照合を再試行します")
+        return False
+    try:
+        verified = audit.verify(DATA / "audit", P)
+        releases = publication.published(DATA, P)
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        errors.append(f"{P['date']} 予想履歴の検証失敗。照合を保留します: {exc}")
         return False
     pay = {(r["jcd"], r["rno"]): r["pay"] for r in races}
     methods = {(r["jcd"], r["rno"]): r.get("kimarite") for r in races}
@@ -572,7 +620,7 @@ def settle_day(P: dict) -> bool:
     month_p = DATA / "history" / f"{P['date'][:7]}.json"
     H = jload(month_p, dict(month=P["date"][:7], days={}))
     w1 = lambda: dict(races=0, hits=0, ret=0)
-    day = dict(schema=SCHEMA, races=0, live=0, hold=0,
+    day = dict(schema=SCHEMA, audit_head=P.get("audit_head"), races=0, live=0, hold=0,
                bets=_blank()["bets"],            # 画面に出していた最終の予想（旧形式と互換）
                pred_pre=_blank(), pred_live=_blank(),
                scenario=dict(base=_blank(), mixed=_blank(), known=0, hits=0),
@@ -585,6 +633,9 @@ def settle_day(P: dict) -> bool:
     odds_archive = {}
     day["confidence"] = {g: _blank() for g in "SABC"}
     day["compare_win"] = {}
+    if publication.load(DATA, P["date"]):
+        day["published"] = {mode: _blank() for mode in ("hit", "value", "return")}
+        day["delivery"] = publication.stats(DATA, P["date"])
     seen = set()
     for r in P["races"]:
         k = (r["jcd"], r["rno"])
@@ -612,9 +663,12 @@ def settle_day(P: dict) -> bool:
             continue
         ref = refund.get(k, set())
         o = order.get(k, {})
-        rec = dict(j=r["jcd"], r=r["rno"], places_pre=r.get("places_pre"),
+        rec = dict(j=r["jcd"], r=r["rno"], deadline=r.get("deadline"), verified=k in verified,
+                   uncertainty=r.get("uncertainty"), places_pre=r.get("places_pre"),
                    places_live=r.get("places_live"), l=int(lv is not None), h=int(bool(r.get("hold"))),
                    o="-".join(str(o[i]) for i in (1, 2, 3)) if len(o) == 3 else None)
+        if k in releases:
+            _score_public(day, rec, releases[k], pay[k], ref)
         grade = r.get("confidence_live") if lv else r.get("confidence_pre")
         if grade in day["confidence"] and not r.get("hold"):
             _add(day["confidence"][grade], lv or pre, pay[k], ref)
@@ -687,13 +741,11 @@ def settle_day(P: dict) -> bool:
                     pass
             if isinstance(vdetail, dict):
                 # 期待値閾値の事後検証用に [組番, 予測確率, 取得オッズ, 期待値, 払戻, 的中] を残す（全見送りは {}）
-                rec["vp"] = {
-                    bt: [[x["combo"], x["p"], x["odds"], x["ev"],
-                          settle(bt, x["combo"], pay[k], ref),
-                          int(winning_payout(bt, x["combo"], pay[k]) > 0)]
-                         for x in (vdetail.get(bt) or [])]
-                    for bt in BETS if vdetail.get(bt)
-                }
+                rec["vp"] = _value_results(vdetail, pay[k], ref)
+                if (k in verified and (r.get("trial") or {}).get("version") == 1
+                        and r.get("odds_at") and r.get("deadline")
+                        and dt.datetime.fromisoformat(r["odds_at"]) < deadline):
+                    rec["trial_v1"] = monitor.score(r["trial"], rec["vp"])
         if pre and lv:
             day["paired"]["races"] += 1
             _add(day["paired"]["pre"], pre, pay[k], ref)
@@ -848,11 +900,16 @@ def run(now_override: dt.datetime | None = None) -> dict:
                 prepare_motors(pred, target, [
                     dict(jcd=v["jcd"], motor_no=b.get("motor_no"), motor_2r=b.get("motor_2r"))
                     for v in T["venues"] for r in v["races"] for b in r["boats"]])
+            audit.verify(DATA / "audit", compact(T))
             backfill_setsu(T, pred)
             if os.getenv("BOATRACE_RUSH") != "true":
                 refresh_results(T)
-            report = refresh_live(T, pred)
-            check(T)
+            try:
+                report = refresh_live(T, pred)
+                check(T)
+            finally:
+                # 後続レースで例外が起きても、すでに更新した予想と履歴を一致させる。
+                T["audit_head"], T["audit_late"] = audit.append(DATA / "audit", compact(T), clock())
     except Exception:
         errors.append(traceback.format_exc())
     if T is None:
@@ -869,7 +926,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
     jsave(tp, T)
     # 成績ページ用の月一覧
     months = sorted(p.stem for p in (DATA / "history").glob("????-??.json"))
-    jsave(DATA / "history" / "index.json", dict(months=months, updated_at=iso(now), return_validation=report))
+    jsave(DATA / "history" / "index.json", dict(months=months, updated_at=iso(now), return_validation=report,
+                                              delivery=dict(date=target, **publication.stats(DATA, target))))
     WORK.mkdir(exist_ok=True)
     (WORK / "errors.txt").write_text("\n".join(errors))
     return T

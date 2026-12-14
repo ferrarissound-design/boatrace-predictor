@@ -332,3 +332,53 @@ test("券種別の試算は上位3件を除いた成績と採用状況を明記"
   assert.match(card,/25.0% → 20.0%/);
   assert.match(card,/券種別の学習結果/);
 });
+
+test("成績に集中度・採用理由・時刻のない記録の扱いを表示",()=>{
+  const {run}=screen();
+  const report=JSON.parse(fs.readFileSync("docs/return_validation.json","utf8"));
+  const html=run(`monitorCard(${JSON.stringify(report)})`);
+  for (const re of [/95.2%/,/曜日別/,/児島/,/蓄積中/,/直近3日/,/従来方式/]) assert.match(html,re);
+  report.recorded.timed=22;
+  assert.match(run(`monitorCard(${JSON.stringify(report)})`),/最大累積赤字/);
+  assert.equal(run("monitorCard({})"),"");
+});
+
+test("予測のばらつきと本命艇の差を表示し、保留では非表示",()=>{
+  const {run}=screen();
+  const html=run(`var race2={live:true,pred_live:{uncertainty:{entropy:.85,boat:2,spread:.123,models:3}}};
+    uncertaintyCard(race2)`);
+  assert.match(html,/85 \/ 100/);
+  assert.match(html,/12.3ポイント/);
+  assert.equal(run("race2.hold=true;uncertaintyCard(race2)"),"");
+});
+
+test("締切10分前から表示対象だけ30秒間隔で再取得する",()=>{
+  const {run}=screen();
+  run(DAY);
+  assert.equal(run('pollingInterval(Date.now())'),300000);
+  assert.equal(run('pollingInterval(deadlineDate(TODAY.date,"19:50"))'),30000);
+  assert.equal(run('location.hash="#/race/7/2"; pollingInterval(deadlineDate(TODAY.date,"19:59"))'),300000);
+  assert.equal(run('location.hash="#/race/7/1"; pollingInterval(deadlineDate(TODAY.date,"20:00"))'),300000);
+  assert.equal(run('location.hash="#/stats"; pollingInterval(deadlineDate(TODAY.date,"19:59"))'),300000);
+});
+
+test("公式更新時刻が古いオッズと10分経過した直前予想に警告",()=>{
+  const {run,app}=screen();
+  run(DAY+'var a=TODAY.venues[0].races[0]; a.live_at="2026-12-08T19:35:00+09:00";renderToday()');
+  assert.match(app.innerHTML,/オッズが5分以上前/);
+  run("renderRace(7,1)");
+  assert.match(app.innerHTML,/直前予想が10分以上前/);
+  assert.match(app.innerHTML,/オッズが5分以上前/);
+  assert.equal(run('staleRace(a,deadlineDate(TODAY.date,"20:00"))'),"");
+  assert.equal(run('staleRace(a,deadlineDate(TODAY.date,"19:44"))'),"");
+  assert.equal(run('staleRace(TODAY.venues[0].races[2],deadlineDate(TODAY.date,"20:56"))'),"朝予想のみ");
+});
+
+test("公開実績は取得時の予想と混ぜず成功率と公開所要時間を表示",()=>{
+  const {run}=screen();
+  assert.equal(run('deliveryCard([{}])'),"");
+  const html=run(`var a=zero();a.races=1;a.bets.win={n:1,points:1,hits:1,ret:150};
+    deliveryCard([{published:{hit:a,value:zero(),return:zero()}},{bets:a.bets}],
+      {date:"2026-12-14",attempts:4,successes:3,average:88})`);
+  for(const re of [/75.0%/, /平均 88秒/,/的中重視 1点・回収率150.0%/,/締切前に公開/]) assert.match(html,re);
+});

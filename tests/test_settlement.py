@@ -42,7 +42,9 @@ def test_special_payment():
     assert daily._add(daily._blank(), picks, pay, set())["win"] == [1, 70, 0]
 
 
-def test_deadline_inclusive_and_preserves_earlier_prediction(env):
+def test_deadline_inclusive_and_preserves_earlier_prediction(env, monkeypatch):
+    # 照合待ちを手で組み替えるため、監査記録のない旧データで確認する。
+    monkeypatch.setattr(daily.audit, "append", lambda *_: (None, []))
     pending = daily.compact(daily.run(at("07:00")))
     race = pending["races"][0]
     race.update(live=race["pre"], live_at=at("10:00").isoformat())

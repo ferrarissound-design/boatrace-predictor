@@ -56,7 +56,9 @@ def test_scenario_does_not_change_existing_picks():
     assert p.race(boats, 4, "pre")["picks"] == pre["picks"]
 
 
-def test_score_only_pre_deadline_forecasts(env):
+def test_score_only_pre_deadline_forecasts(env, monkeypatch):
+    # 照合待ちを手で組み替えるため、監査記録のない旧データで確認する。
+    monkeypatch.setattr(daily.audit, "append", lambda *_: (None, []))
     today = daily.run(at("07:00"))
     for r in today["venues"][0]["races"]:
         pre = r["pred_pre"]

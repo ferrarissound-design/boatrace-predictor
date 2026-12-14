@@ -261,7 +261,9 @@ def test_settle_excludes_held_race_from_live(env):
     assert d["pred_pre"]["races"] == 3
 
 
-def test_settle_no_double_count(env):
+def test_settle_no_double_count(env, monkeypatch):
+    # 照合待ちを手で組み替えるため、監査記録のない旧データで確認する。
+    monkeypatch.setattr(daily.audit, "append", lambda *_: (None, []))
     run_day_and_settle(env)
     p = env.data / "history" / "2026-12.json"
     st1 = json.loads((env.data / "racer_st.json").read_text())

@@ -6,6 +6,7 @@ from collections import Counter
 from copy import copy
 from dataclasses import dataclass, field
 
+from . import monitor
 from .adaptive import Replay
 from .returns import MIN_EV, MIN_HITS, bucket
 
@@ -106,11 +107,14 @@ def validate(history, date):
     window = dt.timedelta(days=WINDOW)
     start = end - 3 * window  # 評価期間・選別の学習期間・初期の倍率補正
     days = {}
+    observed = {}
     for path in sorted(history.glob("????-??.json")):
         if start.isoformat()[:7] <= path.stem <= date[:7]:
             for day, data in json.loads(path.read_text())["days"].items():
                 if start.isoformat() <= day < date:
-                    days[dt.date.fromisoformat(day)] = [r for r in data.get("list", []) if "vp" in r]
+                    key = dt.date.fromisoformat(day)
+                    observed[key] = data.get("list", [])
+                    days[key] = [r for r in observed[key] if "vp" in r]
     replay = Replay()
     summaries = {}
     for day in sorted(days) + [end]:
@@ -138,6 +142,8 @@ def validate(history, date):
         report[key] = {name: errors[name + "_" + key] / n if n else None for name in ("old", "new")}
         report[key]["n"] = n
     report["adaptive"] = replay.report(policy, approved)
+    report["stability"] = monitor.summary(replay.series)
+    monitor.guard(observed, end, report)
     return sample, report
 
 
@@ -150,4 +156,4 @@ if __name__ == "__main__":
     parser.add_argument("date", type=dt.date.fromisoformat, help="判定日（この日以降は使わない）")
     args = parser.parse_args()
     _, report = validate(DATA / "history", args.date.isoformat())
-    print(json.dumps(report, indent=2, allow_nan=False))
+    print(json.dumps(report, indent=2, allow_nan=False, ensure_ascii=False))

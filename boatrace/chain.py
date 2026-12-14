@@ -17,6 +17,7 @@ import datetime as dt
 import json
 
 from .config import DATA, JST
+from .publication import lead
 
 FIRST = dt.time(6, 5)                 # その日の最初の更新
 LAST = dt.time(23, 35)                # 基本の最後の更新
@@ -89,25 +90,6 @@ def schedule_slots(day: dt.date, today: dict | None = None) -> list[dt.datetime]
     return sorted(out)
 
 
-def next_slot(now: dt.datetime, today: dict | None = None) -> dt.datetime:
-    now = now.astimezone(JST)
-    for day in (now.date(), now.date() + dt.timedelta(days=1)):
-        for s in schedule_slots(day, today):
-            if s >= now + MARGIN:
-                return s
-    raise AssertionError("翌日には必ず更新時刻がある")
-
-
-def plan(now: dt.datetime, today: dict | None = None) -> tuple[int, bool]:
-    """(待つ秒数, 次に起動する回が「待つだけの回」か)。
-    次の更新時刻まで MAX_WAIT より長い（夜）なら、MAX_WAIT だけ待って「待つだけの回」を起動し、
-    その回がまた残りを待って更新の回を起動する。"""
-    wait = next_slot(now, today) - now
-    if wait > MAX_WAIT:
-        return int(MAX_WAIT.total_seconds()), True
-    return max(0, int(wait.total_seconds())), False
-
-
 def _load_today() -> dict | None:
     p = DATA / "today.json"
     if not p.exists():
@@ -118,11 +100,42 @@ def _load_today() -> dict | None:
         return None
 
 
+def dispatch(now, today, seconds):
+    """近い締切に公開が間に合うよう前倒し。追加回かどうかは元の時刻で判定する。"""
+    now = now.astimezone(JST)
+    for day in (now.date(), now.date() + dt.timedelta(days=1)):
+        races = _races_of(day, today)
+        for slot in schedule_slots(day, today):
+            if slot < now + MARGIN:
+                continue
+            when = slot
+            if races and not today.get("update_failed"):
+                for dl, done in races:
+                    if not done and dl >= slot:
+                        when = min(when, dl - dt.timedelta(seconds=seconds))
+            when = max(when, dt.datetime.combine(day, FIRST, JST))
+            if when < now + MARGIN:
+                # 直前の前倒し回を二重起動しない。未実行なら間に合う最短で起動。
+                last = today.get("attempted_at")
+                if last and dt.datetime.fromisoformat(last) >= when:
+                    continue
+                when = now + MARGIN
+            wait = when - now
+            if wait > MAX_WAIT:
+                return int(MAX_WAIT.total_seconds()), True, False
+            return int(wait.total_seconds()), False, slot.minute in RUSH
+    raise AssertionError("翌日には必ず更新時刻がある")
+
+
+def plan(now, today=None):
+    """前倒しをしない基本の予定（待つ秒数、夜間の待機か）。"""
+    return dispatch(now, today, 0)[:2]
+
+
 def main():
     now = dt.datetime.now(JST)
     today = _load_today()
-    sleep, wait_only = plan(now, today)
-    rush = not wait_only and next_slot(now, today).minute in RUSH
+    sleep, wait_only, rush = dispatch(now, today, lead(DATA, now.date()))
     print(f"sleep={sleep}")
     print(f"wait_only={'true' if wait_only else 'false'}")
     print(f"rush={str(rush).lower()}")
