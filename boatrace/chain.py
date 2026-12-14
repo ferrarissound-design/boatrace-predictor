@@ -6,7 +6,7 @@ GitHub の定期実行（schedule）は間引かれることがあり、2026-12-
 
 - 基本の更新時刻は従来の定期実行と同じ、日本時間 6:05〜23:35 の毎時5分・35分
 - 当日の番組表（today.json）があり、締切が近いレースがある時間帯は毎時20分・50分も加えて
-  15分間隔にし、展示終了〜締切の短い間（約15〜20分）を取りこぼしにくくする
+  15分間隔にし、締切3〜12分前には間に1回追加する。展示終了〜締切の短い間（約15〜20分）を取りこぼしにくくする
 - 23:20 以降に締切がある最終盤のレースで結果未取得のものがあれば 23:50 に1回だけ結果を取りに行く
 - 1回のジョブは最長6時間なので、夜（最終更新〜翌6:05）は「待つだけの回」を1回はさんでつなぐ
 
@@ -22,6 +22,7 @@ FIRST = dt.time(6, 5)                 # その日の最初の更新
 LAST = dt.time(23, 35)                # 基本の最後の更新
 LATE_RESULT = dt.time(23, 50)         # ミッドナイト最終盤の結果回収用
 MINUTES = (5, 35)                     # 基本の更新分（毎時）
+RUSH = (12, 27, 42, 57)
 EXTRA_MINUTES = (20, 50)              # 締切が近いレースがある時間帯に足す更新分
 ACTIVE_BEFORE = dt.timedelta(minutes=35)  # この時間内に締切が来るレースがあれば15分間隔にする
 MARGIN = dt.timedelta(minutes=1)      # これより近い時刻は間に合わないので次に回す
@@ -59,7 +60,7 @@ def _races_of(day: dt.date, today: dict | None) -> list[tuple[dt.datetime, bool]
 
 
 def schedule_slots(day: dt.date, today: dict | None = None) -> list[dt.datetime]:
-    """その日の更新時刻一覧。締切が近い時間帯だけ15分おきに増やす"""
+    """その日の更新時刻一覧。締切が近い時間帯に追加する"""
     out = set(slots(day))
     races = _races_of(day, today)
     if races:
@@ -77,6 +78,14 @@ def schedule_slots(day: dt.date, today: dict | None = None) -> list[dt.datetime]
                            for dl, done in races)
                 ):
                     out.add(s)
+        # 通常の回の中間。直近の取得失敗時は負荷を増やさない。
+        if not today.get("update_failed"):
+            for hour in range(FIRST.hour, LAST.hour + 1):
+                for minute in RUSH:
+                    slot = dt.datetime.combine(day, dt.time(hour, minute), JST)
+                    if slot.time() <= LAST and any(not done and 3 <= (dl-slot).total_seconds()/60 <= 12
+                                                   for dl, done in races):
+                        out.add(slot)
     return sorted(out)
 
 
@@ -110,9 +119,13 @@ def _load_today() -> dict | None:
 
 
 def main():
-    sleep, wait_only = plan(dt.datetime.now(JST), _load_today())
+    now = dt.datetime.now(JST)
+    today = _load_today()
+    sleep, wait_only = plan(now, today)
+    rush = not wait_only and next_slot(now, today).minute in RUSH
     print(f"sleep={sleep}")
     print(f"wait_only={'true' if wait_only else 'false'}")
+    print(f"rush={str(rush).lower()}")
 
 
 if __name__ == "__main__":

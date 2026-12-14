@@ -300,3 +300,21 @@ test("展開併用は通常の成績に加算せず同一レースで比較",()=
   assert.match(run('block("通算",[trial])'),/展開併用/);
   assert.match(run('block("通算",[trial])'),/100.0%（1\/1）/);
 });
+
+test("詳細に信頼度・場別予測・潮位・オッズ推移と急落率を表示",()=>{
+  const {app,run}=screen();
+  run(DAY+`var r=TODAY.venues[0].races[0];
+    r.pred_pre={picks:r.picks,local:{p:[.7,.1,.1,.05,.03,.02],counts:Array(6).fill([12,5,1,0,0]),tide:{port:'東京',phase:'上げ'}}};
+    r.pred_live={confidence:"S",wind_model:{n:21,code:3,p:[.7,.1,.1,.05,.03,.02]}};
+    r.odds_history=[{at:"2026-12-08T19:30:00+09:00",quotes:{win:{"1":10}}},{at:"2026-12-08T19:40:00+09:00",quotes:{win:{"1":7}}}];
+    r.drop_risk={win:{"1":[50,9]}};renderRace(7,1)`);
+  for(const pattern of [/単勝 S/,/場別/,/東京/,/-30%/,/18%/]) assert.match(app.innerHTML,pattern);
+});
+
+test("信頼度と同一レースでの単勝成績を集計",()=>{
+  const {run}=screen();
+  const html=run(`var d={schema:2,races:1,bets:zero().bets,paired:{},confidence:{A:{...zero(),races:1}},compare_win:{venue:[1,0,1,0,230]}};
+    block('成績',[d])`);
+  assert.match(html,/信頼度別成績/);
+  assert.match(html,/230.0%/);
+});

@@ -1,0 +1,51 @@
+name: Compare venue models
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: compare-venue-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      BOATRACE_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-a-restore
+          restore-keys: places-v1-a-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-b-restore
+          restore-keys: places-v1-b-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache/raw
+          key: places-v1-c-restore
+          restore-keys: places-v1-c-
+          fail-on-cache-miss: true
+      - name: 3年分のキャッシュを取り込み
+        run: |
+          python -m boatrace.dataset 2023-12-01 2026-12-04
+          test "$(wc -l < work/missing_days.csv)" -le 1
+      - run: python -m boatrace.train_venue
+      - uses: actions/upload-artifact@v4
+        with:
+          name: venue-report
+          path: work/venue_*.json
+          if-no-files-found: error

@@ -22,6 +22,10 @@ on:
     - cron: "5,35 0-14 * * *"
   workflow_dispatch:
     inputs:
+      rush:
+        description: "締切間近のレースに限定した追加更新"
+        type: boolean
+        default: false
       wait_only:
         description: "更新はせず、次の更新時刻まで待って次の回を起動するだけ（夜のつなぎ用）"
         type: boolean
@@ -66,7 +70,14 @@ jobs:
           key: fetch-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fetch-cache-
 
+      - name: 未収録の年だけ気象庁の予測潮位を補完
+        if: inputs.rush != true
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python -m boatrace.tides
       - name: 予想・結果の更新
+        env:
+          BOATRACE_RUSH: ${{ inputs.rush }}
         run: python -m boatrace.daily
 
       # 直前情報の一部失敗や公開エラーで、取得済みの番組表・成績まで失わないよう先に保存する
@@ -159,4 +170,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/daily.yml/dispatches" \
-            -f ref="${GITHUB_REF_NAME}" -f "inputs[wait_only]=${{ steps.plan.outputs.wait_only }}"
+            -f ref="${GITHUB_REF_NAME}" -f "inputs[rush]=${{ steps.plan.outputs.rush }}" -f "inputs[wait_only]=${{ steps.plan.outputs.wait_only }}"
