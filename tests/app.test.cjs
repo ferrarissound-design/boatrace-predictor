@@ -278,3 +278,25 @@ test("回収率の再計算を実際の成績と区別し、補正した確率�
   assert.match(card,/25.0% → 20.0%/);
   assert.match(card,/最大3点/);
 });
+
+test("朝の展開予測を確率順に表示し交代・欠場・旧記録では非表示",()=>{
+  const {run}=screen();
+  run(DAY + 'var race=TODAY.venues[0].races[0]');
+  assert.equal(run("scenarioCard(race)"),"");
+  const html=run(`race.pred_pre={scenario:{through:"2026-12-04",methods:[
+    {name:"差し",p:.25,lane:2},{name:"逃げ",p:.75,lane:1}]}};
+    scenarioCard(race)`);
+  assert.match(html,/逃げ 75.0%/);
+  assert.match(html,/買い目には未反映/);
+  assert.equal(run("race.boats[0].sub={}; scenarioCard(race)"),"");
+  assert.equal(run("delete race.boats[0].sub;race.boats[1].scratched=true;scenarioCard(race)"),"");
+});
+
+test("展開併用は通常の成績に加算せず同一レースで比較",()=>{
+  const {run}=screen();
+  run(`var trial={schema:2,races:1,bets:zero().bets,paired:{},scenario:{
+    known:1,hits:1,base:{...zero(),races:1},mixed:{...zero(),races:1}}}`);
+  assert.equal(run("summarize([trial]).fin.races"),1);
+  assert.match(run('block("通算",[trial])'),/展開併用/);
+  assert.match(run('block("通算",[trial])'),/100.0%（1\/1）/);
+});
