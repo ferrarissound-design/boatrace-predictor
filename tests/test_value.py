@@ -95,7 +95,7 @@ def test_http_second_403_fails(monkeypatch):
         return 403, b""
     monkeypatch.setattr(http, "_curl", curl)
     monkeypatch.setattr(http.time, "sleep", lambda s: None)
-    with pytest.raises(RuntimeError, match="403"):
+    with pytest.raises(http.Forbidden, match="403"):
         http.get("https://example.invalid/x")
     assert len(calls) == 2   # 1回だけ取り直す
 

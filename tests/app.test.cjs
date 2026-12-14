@@ -254,3 +254,14 @@ test("モデルの学習日、選手近況、当日入着の反映を別々に�
   assert.match(info,/当日の前走/);
   assert.doesNotMatch(run("learningInfo({form:'2026-12-12'})"),/当日|学習/);
 });
+
+test("更新失敗時はレースごとに古い予想と前日データを明示",()=>{
+  const {app,run}=screen();
+  run(DAY + "TODAY.venues[0].races.forEach(r=>r.live_update_failed=true); renderToday()");
+  assert.match(app.innerHTML,/更新失敗/);
+  run("renderRace(7,1)");
+  assert.match(app.innerHTML,/前回の直前予想/);
+  run("TODAY.stale=true; renderRace(7,3)");
+  assert.match(app.innerHTML,/朝の予想を表示/);
+  assert.match(app.innerHTML,/前回取得したデータ/);
+});

@@ -60,14 +60,20 @@ jobs:
       - run: pip install -r requirements.txt
 
       # 取得済みファイルを次の実行に引き継ぐ（同じファイルを二度取りしない）
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: cache
-          key: fetch-cache-${{ github.run_id }}
+          key: fetch-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fetch-cache-
 
       - name: 予想・結果の更新
         run: python -m boatrace.daily
+
+      # 直前情報の一部失敗や公開エラーで、取得済みの番組表・成績まで失わないよう先に保存する
+      - uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: fetch-cache-${{ github.run_id }}-${{ github.run_attempt }}
 
       # push できなければ失敗にして、以降のデプロイもしない（git にないデータを公開しない）
       - name: データをコミット
@@ -138,6 +144,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 月曜の再学習の起動漏れを確認
+        continue-on-error: true  # API障害時も次の日次更新を止めない
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m boatrace.refresh_watch
       - id: plan
         name: 次の更新時刻を決める
         run: python -m boatrace.chain | tee -a "$GITHUB_OUTPUT"

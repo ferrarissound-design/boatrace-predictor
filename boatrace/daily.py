@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import live, motor, returns
+from . import http, live, motor, returns
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -265,14 +265,23 @@ def refresh_live(T: dict, pred: Predictor):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         warnings.append(f"回収率重視の履歴を読み込めません: {exc}")
         rates = None
+    denied = 0
     for dl, _, _, v, r in targets:
         if not (dl - LIVE_BEFORE <= clock() < dl):
+            continue
+        if denied >= 2:
+            r["live_update_failed"] = True
             continue
         try:
             info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
         except Exception as e:
+            r["live_update_failed"] = True
             errors.append(f"直前情報 {v['name']}{r['rno']}R: {e}")
+            denied = denied + 1 if isinstance(e, http.Forbidden) else 0
+            if denied >= 2:
+                errors.append("直前情報が連続で拒否されたため次の更新まで取得を停止します")
             continue
+        denied = 0
         fetched = clock()
         if fetched >= dl:  # 取れたのが締切後なら使わない
             continue
@@ -335,6 +344,7 @@ def refresh_live(T: dict, pred: Predictor):
         try:
             res = pred.race(racing, v["jcd"], "live", weather=info["weather"])
         except Exception as e:
+            r["live_update_failed"] = True
             errors.append(f"直前予想 {v['name']}{r['rno']}R: {e}")
             continue
         if clock() >= dl:
@@ -355,6 +365,7 @@ def refresh_live(T: dict, pred: Predictor):
             b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
             b["motor_form"] = motor.describe(pred.motors.get((v["jcd"], b["motor_no"])))
             b["reasons"] = res["reasons"].get(b["waku"], [])
+        r.pop("live_update_failed", None)
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,

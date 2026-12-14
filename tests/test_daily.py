@@ -423,3 +423,33 @@ def test_boats_include_avg_st_setsu_codes_and_ex_st(env):
     env.before[(4, 1)] = before()
     T = daily.run(at("09:40"))
     assert races_of(T)[0]["boats"][0]["ex_st"] == 0.15
+
+
+def test_repeated_forbidden_pauses_this_run_and_recovers(env):
+    from boatrace.http import Forbidden
+
+    env.program = program(deadlines=("10:00", "10:05", "10:10", "10:15"))
+    env.before[4, 1] = before()
+    daily.run(at("09:40"))
+    first = races_of(env.today())[0]
+    assert first["live"]
+    env.calls.clear()
+    env.before = {(4, i): Forbidden("HTTP 403") for i in range(1, 5)}
+    failed = daily.run(at("09:45"))
+    assert failed["update_failed"]
+    assert [c[2] for c in env.calls if c[0] == "before"] == [1, 2]
+    assert all(r["live_update_failed"] for r in races_of(failed))
+    assert races_of(failed)[0]["pred_live"] == first["pred_live"]
+    env.before = {(4, i): before() for i in range(1, 5)}
+    recovered = daily.run(at("09:50"))
+    assert not recovered["update_failed"]
+    assert all(r["live"] and not r.get("live_update_failed") for r in races_of(recovered))
+
+
+def test_isolated_forbidden_does_not_block_other_races(env):
+    from boatrace.http import Forbidden
+
+    env.program = program(deadlines=("10:00", "10:05", "10:10", "10:15"))
+    env.before = {(4, i): Forbidden("HTTP 403") if i % 2 else before() for i in range(1, 5)}
+    races = races_of(daily.run(at("09:45")))
+    assert [r["live"] for r in races] == [False, True, False, True]
