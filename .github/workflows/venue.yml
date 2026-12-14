@@ -1,8 +1,5 @@
 name: Compare venue models
 on:
-  push:
-    branches: ["improve/race-insights"]
-    paths: [".github/workflows/venue.yml", "boatrace/train_venue.py"]
   workflow_dispatch:
 
 permissions:

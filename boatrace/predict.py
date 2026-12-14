@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from . import motor, scenario
+from . import motor, scenario, venue
 from .config import DATA
 from .features import LABELS, raw_features
 from .morning import Morning
@@ -35,6 +35,7 @@ class Predictor:
         # 予想を記録する時のモデルの版（学習した日時）
         self.version = self.m.get("version") or self.m.get("created")
         self.motors = None
+        self.local_model = None
         self.motor_model = None
         self.motor_id = None
         path = DATA / "motor_model.json"
@@ -84,7 +85,7 @@ class Predictor:
         if self.uses_form and not fp.exists():
             raise FileNotFoundError("モデルが直近の調子を使うのに racer_form.json が無い")
 
-    def race(self, boats: list[dict], jcd: int, kind: str, weather: dict | None = None) -> dict:
+    def race(self, boats: list[dict], jcd: int, kind: str, weather: dict | None = None, *, timing=None) -> dict:
         """boats: 番組表の各艇（waku, toban, nat_win, loc_win, loc_2r, cls, motor_2r, boat_2r,
         weight, age）＋ live の時は course, exhibition"""
         mdl = self.m["models"][kind]
@@ -155,6 +156,9 @@ class Predictor:
             g = sorted(((name, float(contrib[i, ks].sum())) for name, ks in groups.items()),
                        key=lambda x: -x[1])[:3]
             reasons[int(wk)] = [dict(f=name, v=round(v, 3)) for name, v in g if v > 0.02]
+        local = None
+        if self.local_model and timing and kind == "pre":
+            local = venue.predict(self.local_model, df.sort_values("waku"), *timing)
         outlook = None
         markets = None
         if self.places is not None and len(boats) >= 3:
@@ -189,7 +193,7 @@ class Predictor:
             bets["trifecta"] = []
             for key in ("exacta", "quinella"):
                 bets[key] = [b for b in bets[key] if b["p"] > 0]
-        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets, scenario=outlook,
+        return dict(p=[round(float(x), 4) for x in p], reasons=reasons, picks=bets, scenario=outlook, local=local,
                     learning=dict(training=self.training[kind], form=self.form_date,
                                   podium=bool(kind == "live" and self.earlier_podium
                                               and any(b.get("earlier_podium") for b in boats))),

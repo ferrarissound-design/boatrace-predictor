@@ -136,7 +136,7 @@ function renderHome() {
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}</span>
-      <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${pk}</span>
+      <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${confidence(r)}${pk}</span>
       <span class="res">${done ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
     </a>`;
   };
@@ -203,6 +203,68 @@ function motorCard(boats) {
     機力の変化は選手の全国勝率と進入を考慮した着順の伸びを、直近7日とその前の23日で比較した推定値です。プラスは上向き。どちらかが2走未満なら「－」です。</div></details>`;
 }
 
+const GRADES = ["S", "A", "B", "C"];
+function confidence(r) {
+  const g = (r.live ? r.pred_live : r.pred_pre)?.confidence;
+  return !r.hold && GRADES.includes(g) ? `<span class="rank rank-${g}" title="単勝1番手の信頼度">単勝 ${g}</span>` : "";
+}
+
+function venueCard(r) {
+  if (r.hold) return "";
+  const local = r.boats.some(b => b.sub || b.scratched) ? null : r.pred_pre?.local;
+  const wind = r.pred_live?.wind_model;
+  if (!local && !wind) return "";
+  const tide = local?.tide;
+  const name = ["逃げ", "差し", "まくり", "まくり差し"];
+  const body = (local?.p || wind?.p || []).map((_, i) => {
+    const counts = local?.counts[i];
+    const best = counts ? Math.max(...counts.slice(1)) : 0;
+    return `<tr><td>${waku(i+1)}</td><td>${local ? pct(local.p[i]) : "－"}</td><td>${wind?.p ? pct(wind.p[i]) : "－"}</td>
+      <td>${best ? name[counts.slice(1).indexOf(best)] + " " + best + "/" + counts[0] : "－"}</td></tr>`;
+  }).join("");
+  return `<details class="card scenario"><summary>場別予測と得意戦法${tide ? "　" + esc(tide.phase) : ""}</summary>
+    ${tide ? `<div class="sub"><a href="https://www.data.jma.go.jp/kaiyou/db/tide/suisan/index.php">気象庁「潮位表」</a>を加工・${esc(tide.port)}地点の予測　${esc(tide.phase)}（締切に最も近い正時）。場内の実測値ではありません。</div>` : ""}
+    ${wind ? `<div class="sub">風向コード ${Number(wind.code)}・同場の記録 ${wind.n}件${wind.p ? "" : "（20件から補正）"}</div>` : ""}
+    ${body ? `<table><thead><tr><th>枠</th><th>朝・場別</th><th>直前・風向</th><th>最多戦法</th></tr></thead><tbody>${body}</tbody></table>` : ""}
+    <div class="sub">1着確率の参考値。買い目には未反映です。最多戦法は選手の同じ枠区分（1、2〜4、5〜6）での決まり手別勝利数／出走数です。</div></details>`;
+}
+
+function oddsCard(r) {
+  const history = r.odds_history;
+  if (r.hold || !history?.length) return "";
+  const keys = new Map();
+  for (const snap of history) for (const [bt, group] of Object.entries(snap.quotes)) {
+    for (const c of Object.keys(group)) keys.set(bt + "/" + c, [bt,c]);
+  }
+  const rows = [...keys.values()].map(([bt,c]) => {
+    const values = history.map(s => s.quotes[bt]?.[c]);
+    const dated = values.filter(v => v > 0);
+    const change = dated.length >= 2 ? dated.at(-1) / dated[0] - 1 : null;
+    const risk = r.drop_risk?.[bt]?.[c];
+    const text = change == null ? "－" : (change > 0 ? "+" : "") + pct(change,0);
+    return {change, html:`<tr><td>${esc(BET_NAMES[bt])}<br>${esc(c)}</td>
+      ${values.map(v => `<td class="num">${v?.toFixed(1) ?? "－"}</td>`).join("")}
+      <td class="num ${change != null && change <= -.1999999 ? "miss" : ""}">${text}</td>
+      <td class="num">${risk ? pct(risk[1]/risk[0],0) + "<br>" + risk[0] + "件" : "－"}</td></tr>`};
+  }).sort((a,b) => (a.change ?? Infinity) - (b.change ?? Infinity));
+  if (!rows.length) return "";
+  return `<details class="card scenario"><summary>オッズ推移　${history.length}回取得</summary>
+    <div class="odds-scroll"><table><thead><tr><th>組番</th>${history.map(s => `<th>${esc(s.at.slice(11,16))}</th>`).join("")}<th>変化</th><th>急落率</th></tr></thead>
+    <tbody>${rows.map(o => o.html).join("")}</tbody></table></div>
+    <div class="sub">締切前に取得した候補のオッズ（倍）。変化は記録した最初と最後の比較です。急落率は同じ券種・初回オッズ帯・残り時間帯で20%以上下がった割合。過去30件以上で表示します。確定オッズは含みません。</div></details>`;
+}
+
+function confidenceStats(s) {
+  const rows = GRADES.filter(g => s.grades[g].races).map(g => row(g, s.grades[g]));
+  const extra = Object.entries(s.compare).map(([kind,[n,a,b,pa,pb]]) =>
+    `<p class="sub">${kind === "venue" ? "朝 → 場別" : "直前 → 風向補正"}（単勝・${n}R）<br>的中率 ${pct(a/n)} → ${pct(b/n)}　回収率 ${pct(pa/(n*100))} → ${pct(pb/(n*100))}</p>`);
+  if (!rows.length && !extra.length) return "";
+  return `<details class="scenario"><summary>信頼度別成績と参考予測の比較</summary>
+    <div class="sub">単勝1番手の確率を75%、60%、45%でS〜Cに分け、比較予測と1番手が異なる場合は1段階下げます。比較なしでは最高A。見込み利益のランクではありません。</div>
+    ${rows.length ? `<table class="stats">${head()}<tbody>${rows.join("")}</tbody></table>` : ""}
+    ${extra.join("")}</details>`;
+}
+
 function scenarioCard(r) {
   const trial = r.pred_pre?.scenario;
   if (!trial?.methods?.length || r.hold || r.boats.some(b => b.sub || b.scratched)) return "";
@@ -241,7 +303,7 @@ function renderRace(jcd, rno) {
   const w = r.weather;
   let h = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
-    <span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
+    ${confidence(r)}<span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}
     ${MODE === "hit" && isSteady(r) ? '<span class="tag steady">堅実</span>' : ""}</div>
     <div class="sub">${TODAY.date}　締切 ${r.deadline} ${now >= deadlineDate(TODAY.date, r.deadline) ? "（締切済み）" : ""}　${esc(v.title)}</div>
@@ -275,6 +337,7 @@ function renderRace(jcd, rno) {
       <tr><td></td><td colspan="5" class="reasons">${!r.hold && b.reasons.length ? "根拠: " + b.reasons.map((x) => esc(x.f)).join("・") : ""}</td></tr>`;
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
+  h += venueCard(r) + oddsCard(r);
   h += scenarioCard(r);
   h += motorCard(boats);
   h += modeSwitch();
@@ -405,6 +468,7 @@ function summarize(days) {
   // 旧形式の日（朝・直前の区別なし）は「表示していた予想」にだけ入る
   const s = { fin: zero(), pre: zero(), live: zero(), w1: { races: 0, hits: 0, ret: 0 },
     pp: zero(), pl: zero(), pw1: { races: 0, hits: 0, ret: 0 }, hold: 0,
+    grades: Object.fromEntries(GRADES.map(g => [g, zero()])), compare: {},
     mixed: zero(), control: zero(), known: 0, methodHits: 0,
     returns: zero(), baseline: zero(), value: zero(), vh: zero(), vv: zero(), ev120: zero() };
   days.forEach((d) => {
@@ -413,6 +477,10 @@ function summarize(days) {
       addAgg(s.pre, d.pred_pre); addAgg(s.live, d.pred_live); addW1(s.w1, d.waku1);
       addAgg(s.pp, d.paired.pre); addAgg(s.pl, d.paired.live); addW1(s.pw1, d.paired.waku1);
       s.hold += d.hold || 0;
+      GRADES.forEach(g => addAgg(s.grades[g], d.confidence?.[g]));
+      for (const [k,v] of Object.entries(d.compare_win || {})) {
+        s.compare[k] = v.map((n,i) => n + (s.compare[k]?.[i] || 0));
+      }
       if (d.scenario) {
         addAgg(s.mixed, d.scenario.mixed);
         addAgg(s.control, d.scenario.base);
@@ -472,6 +540,7 @@ function block(title, days) {
     h += `<div class="sub" style="margin-top:8px">同じレースでの比較（朝予想と直前予想の両方があるレースだけ）</div>
     <table class="stats">${head()}<tbody>${row("朝予想", s.pp)}${row("直前予想", s.pl)}${w1row("1号艇の単勝", s.pw1)}${diffRow(s.pp, s.pl)}</tbody></table>`;
   }
+  h += confidenceStats(s);
   if (s.mixed.races) {
     h += `<div class="sub" style="margin-top:8px">朝の展開予測の検証（同じレースで比較・返還艇ありを除く）<br>
       ${s.known ? `最有力の決まり手が一致した割合 ${pct(s.methodHits/s.known)}（${s.methodHits}/${s.known}）<br>` : ""}

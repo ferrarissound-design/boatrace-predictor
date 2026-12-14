@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import http, live, motor, return_validation, returns, scenario
+from . import http, live, motor, return_validation, returns, scenario, signals, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -115,6 +115,27 @@ def status_of(T: dict | None) -> str | None:
 
 
 # ------------------------------------------------------------- 朝の予想
+def load_venue(date):
+    """場別モデルの学習終了後、日次照合で未反映の選手成績を補う。"""
+    path = DATA / "venue_model.json"
+    state = jload(path)
+    if not state:
+        return None
+    day = dt.date.fromisoformat(state["through"]) + dt.timedelta(days=1)
+    seen = set(state["days"])
+    while day.isoformat() < date:
+        if day.isoformat() not in seen and lzh_path("K", day).is_file():
+            text = read_text("K", day)
+            if text:
+                races, entries = parse_k(text, day.isoformat())
+                if races and entries:
+                    venue.update(state, day.isoformat(), races, entries)
+        day += dt.timedelta(days=1)
+    if len(state["days"]) > len(seen):
+        jsave(path, state)
+    return state
+
+
 def catch_up_courses(state, date):
     """前日までの手元のKだけで学習終了後の不足分を補う。"""
     day = dt.date.fromisoformat(state["through"]) + dt.timedelta(days=1)
@@ -165,11 +186,14 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
     except Exception as e:
         return None, PARSE_ERROR, f"番組表の解析に失敗: {e}"
     prepare_motors(pred, date, entries)
+    pred.local_model = load_venue(date)
     by_v = {}
     for r in races:
         boats = [{k: e.get(k) for k in BOAT_KEYS} for e in entries
                  if e["jcd"] == r["jcd"] and e["rno"] == r["rno"]]
-        res = pred.race(boats, r["jcd"], "pre")
+        res = pred.race(boats, r["jcd"], "pre", timing=(date, r["deadline"]))
+        local = res.get("local")
+        grade = signals.rank(res["p"], [local["p"]] if local else [])
         for b in boats:
             b["avg_st"] = round(float(pred.st[b["toban"]]), 3) if b.get("toban") in pred.st else None
             b["p"] = res["p"][b["waku"] - 1]
@@ -187,7 +211,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
-                          scenario=res.get("scenario"), learning=res.get("learning"), motor_model=res.get("motor_model"),
+                          local=local, confidence=grade, scenario=res.get("scenario"), learning=res.get("learning"), motor_model=res.get("motor_model"),
                           places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
     T = dict(schema=SCHEMA, date=date, status=OK, status_detail=None, no_races=False,
@@ -271,10 +295,21 @@ def refresh_live(T: dict, pred: Predictor):
             sample, report = return_validation.validate(DATA / "history", T["date"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
             warnings.append(f"回収率重視の比較を中止し従来方式を使います: {exc}")
+    history = jload(DATA / "signals.json", signals.empty())
+    if any(day >= T["date"] for day in history["days"]):
+        history = signals.empty()
+    rush = os.getenv("BOATRACE_RUSH") == "true"
+    attempts = 0
     denied = 0
     for dl, _, _, v, r in targets:
         if not (dl - LIVE_BEFORE <= clock() < dl):
             continue
+        if rush:
+            if attempts >= 4 or dl - clock() > dt.timedelta(minutes=12):
+                continue
+            if r.get("live_at") and clock() - dt.datetime.fromisoformat(r["live_at"]) < dt.timedelta(minutes=4):
+                continue
+            attempts += 1
         if denied >= 2:
             r["live_update_failed"] = True
             continue
@@ -314,6 +349,8 @@ def refresh_live(T: dict, pred: Predictor):
                 if clock() >= dl:
                     continue
                 warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の情報を取得できず保留: {e}")
+                r.pop("odds_history", None)
+                r.pop("drop_risk", None)
                 r.update(hold=dict(reason=HOLD_MSG, at=iso(fetched), detail=str(e)),
                          live=False, live_at=None, pred_live=None,
                          **{k: None for k in VALUE_KEYS})
@@ -355,8 +392,17 @@ def refresh_live(T: dict, pred: Predictor):
             continue
         if clock() >= dl:
             continue
+        changed = subs or any(bool(b.get("scratched")) != used[b["waku"]]["scratched"]
+                              for b in r["boats"])
+        if changed:
+            r.pop("odds_history", None)
+            r.pop("drop_risk", None)
         val, od = live_value(T, v, r, res, pred, dl)
         if od is not None:
+            watch = {bt: val["value_picks"][bt] + res["picks"][bt] for bt in BETS}
+            trail = signals.snapshot(r.get("odds_history", []), val["odds_at"], od["updated"], watch, od)
+            r["odds_history"] = trail
+            r["drop_risk"] = signals.risk(trail, dl, history)
             val["return_method"] = None
             val["return_picks"] = None
             if report and report["active"]:
@@ -371,19 +417,23 @@ def refresh_live(T: dict, pred: Predictor):
             # 今回オッズを使えなかった時は、前回（締切前）に作った期待値の買い目を残す
             prev = r.get("pred_live") or {}
             # 選手交代や欠場・復帰の前に算出した期待値は使えない。
-            if subs or any(bool(b.get("scratched")) != used[b["waku"]]["scratched"]
-                           for b in r["boats"]):
+            if changed:
                 prev = {}
             val = {k: prev.get(k) for k in VALUE_KEYS}
         for b in boats:
             b["p"] = res["p"][b["waku"] - 1]  # 欠場艇は 0
             b["motor_form"] = motor.describe(pred.motors.get((v["jcd"], b["motor_no"])))
             b["reasons"] = res["reasons"].get(b["waku"], [])
+        pre = r.get("pred_pre") or {}
+        refs = [pre["p"]] if pre.get("p") and not any(b.get("sub") or b.get("scratched") for b in boats) else []
+        if refs and pre.get("local"):
+            refs.append(pre["local"]["p"])
+        wind = signals.wind_prediction(history, v["jcd"], info["weather"], res["p"])
         r.pop("live_update_failed", None)
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
                  hold=None,
-                 pred_live=dict(at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
+                 pred_live=dict(wind_model=wind, confidence=signals.rank(res["p"], refs), at=iso(fetched), model=pred.version, start_adjustment="delay-v1",
                                 learning=res.get("learning"), motor_model=res.get("motor_model"),
                                 places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
@@ -462,6 +512,11 @@ def compact(T: dict) -> dict:
                               odds_at=plv.get("odds_at"), odds_updated=plv.get("odds_updated"),
                               places_pre=(r.get("pred_pre") or {}).get("places_model"),
                               places_live=plv.get("places_model"),
+                              local=(r.get("pred_pre") or {}).get("local"),
+                              confidence_pre=(r.get("pred_pre") or {}).get("confidence"),
+                              confidence_live=plv.get("confidence"), live_p=plv.get("p"),
+                              wind_model=plv.get("wind_model"), weather=plv.get("weather"),
+                              odds_history=r.get("odds_history", []),
                               scenario=(r.get("pred_pre") or {}).get("scenario"),
                               pre_at=(r.get("pred_pre") or {}).get("at"),
                               live_at=plv.get("at"),
@@ -522,6 +577,10 @@ def settle_day(P: dict) -> bool:
                pred_value=_blank(),                      # 期待値重視（直前オッズで選んだ買い目）
                paired_value=dict(races=0, live=_blank(), value=_blank()),  # 同じレースで的中重視と比較
                waku1=w1(), list=[])
+    state = jload(DATA / "signals.json", signals.empty())
+    odds_archive = {}
+    day["confidence"] = {g: _blank() for g in "SABC"}
+    day["compare_win"] = {}
     seen = set()
     for r in P["races"]:
         k = (r["jcd"], r["rno"])
@@ -552,6 +611,27 @@ def settle_day(P: dict) -> bool:
         rec = dict(j=r["jcd"], r=r["rno"], places_pre=r.get("places_pre"),
                    places_live=r.get("places_live"), l=int(lv is not None), h=int(bool(r.get("hold"))),
                    o="-".join(str(o[i]) for i in (1, 2, 3)) if len(o) == 3 else None)
+        grade = r.get("confidence_live") if lv else r.get("confidence_pre")
+        if grade in day["confidence"] and not r.get("hold"):
+            _add(day["confidence"][grade], lv or pre, pay[k], ref)
+            rec["confidence"] = grade
+        if lv and r.get("deadline"):
+            trail = [point for point in r.get("odds_history", [])
+                     if dt.datetime.fromisoformat(point["at"]) < deadline]
+            if trail:
+                odds_archive[f"{k[0]}-{k[1]}"] = trail
+            if not ref and P["date"] not in state["days"] and o.get(1):
+                signals.learn(state, k[0], r.get("weather"), r.get("live_p"), o[1],
+                              trail, deadline)
+        if not ref and o.get(1):
+            for label, trial, original in (("venue", r.get("local"), pre), ("wind", r.get("wind_model"), lv)):
+                if trial and trial.get("p") and original and original["win"]:
+                    row = day["compare_win"].setdefault(label, [0, 0, 0, 0, 0])
+                    a = original["win"][0]
+                    b = str(trial["p"].index(max(trial["p"])) + 1)
+                    for idx, value in enumerate((1, int(a == str(o[1])), int(b == str(o[1])),
+                                                 settle("win", a, pay[k], ref), settle("win", b, pay[k], ref))):
+                        row[idx] += value
         day["races"] += 1
         day["live"] += int(lv is not None)
         day["hold"] += int(bool(r.get("hold")))
@@ -617,6 +697,16 @@ def settle_day(P: dict) -> bool:
         day["list"].append(rec)
     H["days"][P["date"]] = day  # 同じ日をもう一度照合しても上書きになる（二重計上しない）
     jsave(month_p, H)
+    if odds_archive:
+        jsave(DATA / "odds" / (P["date"] + ".json"), odds_archive)
+    if P["date"] not in state["days"]:
+        state["days"].append(P["date"])
+        jsave(DATA / "signals.json", state)
+    local_path = DATA / "venue_model.json"
+    if local_path.exists():
+        local = jload(local_path)
+        venue.update(local, P["date"], races, entries)
+        jsave(local_path, local)
     course_path = DATA / "racer_course.json"
     if course_path.exists():
         state = jload(course_path)
@@ -755,7 +845,8 @@ def run(now_override: dt.datetime | None = None) -> dict:
                     dict(jcd=v["jcd"], motor_no=b.get("motor_no"), motor_2r=b.get("motor_2r"))
                     for v in T["venues"] for r in v["races"] for b in r["boats"]])
             backfill_setsu(T, pred)
-            refresh_results(T)
+            if os.getenv("BOATRACE_RUSH") != "true":
+                refresh_results(T)
             report = refresh_live(T, pred)
             check(T)
     except Exception:

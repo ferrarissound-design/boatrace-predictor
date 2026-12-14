@@ -106,3 +106,9 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .scenario-row { display: grid; grid-template-columns: 5.5em 1fr 4em 2em; align-items: center; gap: 6px; padding: 5px 0; font-size: 13px; }
 .scenario-row meter { width: 100%; min-width: 0; }
 .scenario-row b { text-align: right; font-variant-numeric: tabular-nums; }
+.rank { display:inline-block; margin-right:4px; padding:1px 5px; border-radius:4px; font-size:11px; font-weight:700; color:var(--accent); background:#e9f2fc; }
+.rank-S { background:#0b3a6e; color:white; }
+.rank-A { background:#cce4fb; }
+.rank-C { background:#eef0f4; color:#505c70; }
+.odds-scroll { overflow-x:auto; }
+.odds-scroll td, .odds-scroll th { white-space:nowrap; padding:5px; }

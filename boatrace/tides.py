@@ -62,12 +62,26 @@ def phase(jcd, date, deadline):
 def update(year):
     folder = CACHE / "tides"
     folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / f"{year}.attempt"
+    today = dt.datetime.now(JST).date().isoformat()
+    if marker.exists() and marker.read_text() == today:
+        return
+    marker.write_text(today)
     for code, _ in sorted(set(STATIONS.values())):
         key = f"{year}-{code}"
         if key in archive():
             continue
-        raw = http.get(f"{SOURCE}/{year}/{code}.txt", retries=1)
-        (folder / (key + ".phase")).write_text(convert(raw, year, code))
+        try:
+            raw = http.get(f"{SOURCE}/{year}/{code}.txt", retries=1)
+            series = convert(raw, year, code)
+        except (http.Forbidden, http.Offline) as exc:
+            print(f"::warning::潮位取得を中断 {exc}")
+            break
+        except (http.NotFound, RuntimeError, ValueError, OSError) as exc:
+            print(f"::warning::潮位なし {key} {exc}")
+            continue
+        (folder / (key + ".phase")).write_text(series)
+        archive()[key] = series
 
 
 if __name__ == "__main__":
