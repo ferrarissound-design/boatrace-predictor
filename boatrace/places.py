@@ -86,6 +86,8 @@ def probabilities(x, first, second=None, third=None, *, win=None, active=None):
     out = np.zeros((len(x), 6, 6, 6))
     for i in np.flatnonzero(active):
         scores = s2 + b2[0, i]
+        if second and "scenario" in second:
+            scores += second["scenario"][:, i, :]
         scores[:, ~active] = -np.inf
         scores[:, i] = -np.inf
         pair = win[:, i, None] * softmax(scores, axis=1)

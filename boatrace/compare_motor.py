@@ -56,7 +56,7 @@ def fit_delta(scores, x, order, rank, stage):
     return result.x
 
 
-def compare(races, entries, split, kind, hist, table):
+def fit_variants(entries, split, kind, hist, table):
     tr, va = entries[entries.date < split], entries[entries.date >= split]
     if kind == "live":
         first, places = baseline(tr)
@@ -100,6 +100,12 @@ def compare(races, entries, split, kind, hist, table):
                 dict(third, weights=third["weights"] + coefs[2].tolist()), k)
     variants = dict(base=(z, None, second, third, old), first=(z, None, second, third, new),
                     places=variant(old), both=variant(new))
+    return rows, order, variants, names, coefs
+
+
+def compare(races, entries, split, kind, hist, table):
+    rows, order, variants, names, coefs = fit_variants(entries, split, kind, hist, table)
+    old, new = variants["base"][-1], variants["both"][-1]
     n, days, metrics, diff = evaluate_variants(races, rows, order, variants)
     y = order[:, 0]
     first_metrics = {}

@@ -123,6 +123,8 @@ def evaluate_variants(races, rows, order, variants: dict[str, tuple]):
         best = {}
         for k, (vx, fw, sec, thd, vw) in variants.items():
             w_slice = vw[start:end] if vw is not None else None
+            if sec and "scenario" in sec:
+                sec = dict(sec, scenario=sec["scenario"][start:end])
             p = probabilities(vx[start:end], fw, sec, thd, win=w_slice)
             probs[k] = p
             best[k] = np.argsort(-p, axis=1, kind="stable")[:, :6]
