@@ -5,7 +5,8 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 
-from boatrace.config import WORK, JST
+from boatrace.config import WORK, JST, DATA
+from boatrace.return_validation import validate
 from boatrace.review import Timing, timing_report
 
 
@@ -35,10 +36,13 @@ def run():
                 key = v["jcd"], r["rno"]
                 deadlines[date][f"{key[0]}-{key[1]}"] = r["deadline"]
                 times[date].observe(key, date, at, dict(pre=r.get("picks"), hold=r.get("hold"),
-                    deadline=r["deadline"], value_picks=r.get("value_picks"), return_picks=r.get("return_picks")))
+                    deadline=r["deadline"], odds_at=r.get("odds_at"), value_picks=r.get("value_picks"), return_picks=r.get("return_picks")))
     if len(pay) != 9 or set(pay) != set(times):
         raise ValueError("9日分の公開記録と結果が必要です")
-    days = {d:t.results(pay[d]) for d,t in times.items()}
+    days = {}
+    for d, timing in times.items():
+        sample, _ = validate(DATA/"history", d)
+        days[d] = timing.results(pay[d], sample, d)
     data = dict(days=days, deadlines=deadlines, sources=len(sources))
     Path("boatrace/recovered.json").write_text(json.dumps(data,indent=2)+"\n")
     Path("docs/confirmed_deployments.json").write_text(json.dumps(sources,indent=2)+"\n")

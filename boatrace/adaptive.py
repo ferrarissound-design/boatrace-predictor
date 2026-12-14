@@ -6,7 +6,7 @@ from math import log
 
 import numpy as np
 
-from . import review
+from . import portfolios, review
 from .returns import bucket, return_picks
 
 CUTS = (1.10, 1.25, 1.50, 2.00)
@@ -136,11 +136,14 @@ class Policy:
         ranked.sort(key=lambda pair: (-pair[1]["ev"], pair[0], pair[1]["combo"]))
         group = (minutes >= 5, ranked[0][1]["ev"] >= 1.5) if ranked else None
         picks = {bt: [] for bt in value}
-        if group not in self.avoid:
-            chosen = [(bt, x) for bt, x in ranked if x["ev"] >= self.settings[bt]["threshold"]]
-            for bt, x in chosen[:3]:
-                picks[bt].append(x)
+        for bt, x in self.eligible(ranked, group)[:3]:
+            picks[bt].append(x)
         return picks, ranked, group
+
+    def eligible(self, ranked, group):
+        if group in self.avoid:
+            return []
+        return [(bt, x) for bt, x in ranked if x["ev"] >= self.settings[bt]["threshold"]]
 
 
 def record_errors(errors, p, prob, base, odds, hit, yen):
@@ -157,6 +160,7 @@ class Replay:
     def __init__(self):
         self.past = {}
         self.diagnostics = review.Diagnostics()
+        self.portfolios = portfolios.Comparison()
         self.errors = Counter()
         self.calibrated_errors = Counter()
         self.results = {k: Results() for k in ("base", "calibrated", "adaptive")}
@@ -225,6 +229,8 @@ class Replay:
             self.blocked += group in policy.avoid
             methods = dict(base=return_picks(value, policy.rates), calibrated=calibrated, adaptive=picks)
             self.diagnostics.observe(day, race, methods, amounts, excluded, ranked, group, policy)
+            choices = portfolios.variants(methods["base"], policy.eligible(ranked, group))
+            self.portfolios.add(day, race, portfolios.score(choices, amounts, excluded))
             for name, selected in methods.items():
                 self.results[name].add([amounts[k] for k in review.tickets(selected)])
             for bt in sorted(policy.settings.keys() | self.by_type.keys() | picks.keys()):

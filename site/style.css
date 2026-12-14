@@ -113,3 +113,11 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .odds-scroll { overflow-x:auto; }
 .odds-scroll td, .odds-scroll th { white-space:nowrap; padding:5px; }
 .race-row .age { grid-column: 1 / -1; justify-self: start; white-space: normal; }
+.curve-inputs, .curve-key { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin:10px 0; }
+.curve-inputs label, .curve-key small { font-size:12px; color:var(--sub); }
+.curve-inputs select { display:block; width:100%; background:white; color:var(--ink); border:1px solid #bbc9d8; border-radius:6px; font:inherit; font-size:14px; padding:8px 4px; }
+.curve-key div { border-top:3px solid #155694; color:#155694; padding-top:6px; font-size:13px; }
+.curve-key div+div { border-top:3px dashed #ba4c0a; color:#a54208; }
+.curve-key b { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
+.profit-plot { display:block; width:100%; max-width:570px; margin:0 auto; fill:var(--sub); font:12px sans-serif; }
+.portfolio .odds-scroll table { min-width:520px; }

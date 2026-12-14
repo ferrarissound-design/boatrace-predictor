@@ -6,7 +6,7 @@ from collections import Counter
 from copy import copy
 from dataclasses import dataclass, field
 
-from . import monitor, review
+from . import monitor, portfolios, review
 from .adaptive import Replay
 from .returns import MIN_EV, MIN_HITS, bucket
 
@@ -156,7 +156,14 @@ def validate(history, date):
     report["diagnostics"] = replay.diagnostics.report()
     if timings:
         report["timing"] = dict(days=len(timings), restored=len(set(timings) & historical["days"].keys()),
-                                modes=review.timing_report(timings))
+                                modes=review.timing_report(timings), errors=review.price_report(timings))
+    forward = portfolios.Comparison()
+    for day, races in observed.items():
+        if day >= end - window:
+            for r in races:
+                if r.get("portfolios_v1"):
+                    forward.add(day, r, r["portfolios_v1"])
+    report["portfolios"] = dict(replay=replay.portfolios.report(), published=forward.report())
     monitor.guard(observed, end, report)
     return sample, report
 
