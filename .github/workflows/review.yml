@@ -1,0 +1,35 @@
+name: Prepare historical payout checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [improve/delivery-review]
+    paths: [".github/workflows/review.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BOATRACE_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: fetch-cache-review
+          restore-keys: fetch-cache-
+          fail-on-cache-miss: true
+      - run: python -m scripts.payout_checks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checks
+          path: work/checks.json
+          retention-days: 1
