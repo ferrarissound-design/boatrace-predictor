@@ -318,3 +318,17 @@ test("信頼度と同一レースでの単勝成績を集計",()=>{
   assert.match(html,/信頼度別成績/);
   assert.match(html,/230.0%/);
 });
+
+test("券種別の試算は上位3件を除いた成績と採用状況を明記",()=>{
+  const {run}=screen(null,{localStorage:{getItem:()=>"return"}});
+  assert.equal(run("adaptiveCard({})"),"");
+  const html=run(`var row2={points:200,skip:10,roi:115,stress_roi:101,top3_roi:72.4};
+    adaptiveCard({adaptive:{days:4,races:650,blocked:5,base:row2,calibrated:row2,adaptive:row2,
+      by_type:{win:row2},settings:{win:{threshold:1.25,support:55,p_weight:.4,odds_weight:.6}},
+      brier:{n:0},mae:{n:0},active:false}})`);
+  for (const re of [/未反映/,/3件除外/,/72.4%/,/単勝/,/125%/]) assert.match(html,re);
+  const card=run(`valueSection({return_method:"adaptive-v2",return_picks:{win:[{
+    combo:"1",p:.25,adjusted_p:.2,odds:8,adjusted_odds:6,ev:1.2}]}})`);
+  assert.match(card,/25.0% → 20.0%/);
+  assert.match(card,/券種別の学習結果/);
+});

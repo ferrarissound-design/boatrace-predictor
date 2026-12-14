@@ -405,7 +405,11 @@ def refresh_live(T: dict, pred: Predictor):
             r["drop_risk"] = signals.risk(trail, dl, history)
             val["return_method"] = None
             val["return_picks"] = None
-            if report and report["active"]:
+            if report and report.get("adaptive", {}).get("active"):
+                minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
+                val["return_picks"], _, _ = sample.policy.select(val["value_picks"], minutes)
+                val["return_method"] = "adaptive-v2"
+            elif report and report["active"]:
                 minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
                 val["return_picks"] = sample.select(val["value_picks"], rates, minutes)
                 val["return_method"] = "calibrated-v1"

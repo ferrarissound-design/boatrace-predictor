@@ -394,7 +394,8 @@ function learningInfo(info) {
 // 期待値重視の買い目（期待値 = 予測確率 × 直前オッズ）
 function valueSection(r) {
   const adjusted = MODE === "return";
-  const calibrated = adjusted && r.return_method === "calibrated-v1";
+  const adaptive = adjusted && r.return_method === "adaptive-v2";
+  const calibrated = adaptive || (adjusted && r.return_method === "calibrated-v1");
   const title = adjusted ? "回収率重視" : "期待値重視";
   const vp = valueOf(r);
   if (!vp) {
@@ -415,7 +416,9 @@ function valueSection(r) {
     ${adjusted ? '<div class="card sub">試験運用中。取得オッズ → 補正後の想定オッズ、予測確率、補正後の期待値を表示します。実際の回収率は保証されません。</div>' : ""}
     <div class="picks">${card("win")}${card("place")}${card("exacta")}${card("quinella")}</div>
     <div class="picks" style="margin-top:8px">${card("trifecta")}
-    <div class="card sub">${calibrated
+    <div class="card sub">${adaptive
+      ? "券種別の学習結果を使用。的中時の払戻倍率と確率を補正し、券種別の期待値下限で最大3点に絞ります。残り時間と最大期待値が似た過去のレースで収支がマイナスなら見送ります。"
+      : calibrated
       ? "予測確率とオッズの補正前 → 補正後を表示しています。前日までの的中実績と締切までの時間、オッズ帯を考慮し、補正後の期待値が110%以上で十分な記録がある買い目から全券種合計で最大3点を選びます。"
       : adjusted
       ? "期待値重視の候補から、補正後の期待値が110%以上の組だけを選びます。前日までの30日間で券種・期待値帯ごとに的中時の払戻額と取得オッズを比較し、下落分を割り引きます。的中例が10件未満の区分は見送ります。"
@@ -582,6 +585,27 @@ async function renderStats() {
   }
 }
 
+function adaptiveCard(report) {
+  const a = report?.adaptive;
+  if (!a?.days) return "";
+  const rate = v => v == null ? "－" : v.toFixed(1) + "%";
+  const row = (name, r) => `<tr><td>${esc(name)}</td><td>${r.points}</td><td>${rate(r.roi)}</td><td>${rate(r.stress_roi)}</td><td>${rate(r.top3_roi)}</td></tr>`;
+  const header = "<thead><tr><th>方式</th><th>点数</th><th>回収率</th><th>1件除外</th><th>3件除外</th></tr></thead>";
+  const settings = Object.entries(a.settings).map(([bt,x]) =>
+    `<tr><td>${esc(BET_NAMES[bt])}</td><td>${pct(x.threshold,0)}</td><td>${x.support}</td><td>${pct(x.p_weight,0)}</td><td>${pct(x.odds_weight,0)}</td></tr>`).join("");
+  const err = (m,n) => m.n ? `${m.old.toFixed(n)} → ${m.new.toFixed(n)}（${m.n}件）` : "－";
+  return `<div class="card"><h3>券種別の学習と高配当の影響</h3>
+    <div class="sub">${a.active ? "回収率重視に採用中" : "検証中・買い目には未反映"}。前日までの情報で各日を再計算した${a.days}日・${a.races}レースの参考値。各100円換算で購入額は固定し、払戻の上位1件・3件を差し引いて比較します。</div>
+    <table class="stats">${header}<tbody>${row("従来", a.base)}${row("補正", a.calibrated)}${row("券種別", a.adaptive)}</tbody></table>
+    <div class="sub">券種別方式の見送り ${a.adaptive.skip}レース（うち過去の収支による除外 ${a.blocked}）。</div>
+    <details><summary>券種ごとの回収率と学習結果</summary>
+    <table class="stats">${header.replace("方式","券種")}<tbody>${Object.entries(a.by_type).map(([k,r]) => row(BET_NAMES[k],r)).join("")}</tbody></table>
+    <table class="stats"><thead><tr><th>券種</th><th>期待値下限</th><th>点数</th><th>確率補正</th><th>倍率補正</th></tr></thead><tbody>${settings}</tbody></table>
+    <div class="sub">下限は前日までの候補で比較し、30点未満なら110%を使用。右2列は各補正モデルの配分で、残りは元の確率と従来の想定倍率を使います。倍率は的中時の払戻から推定し、30的中未満は時間帯・オッズ帯の平均で補います。<br>
+    誤差（従来 → 券種別）<br>確率の平均二乗誤差 ${err(a.brier,5)}<br>的中時の倍率の平均絶対誤差 ${err(a.mae,2)}<br>
+    14日以上、3方式とも1,000点以上、共通の的中30件以上で判定。両誤差が従来より小さく、収支が他の2方式を上回り、除外前後の各回収率が他の2方式と100%を上回る場合に採用します。</div></details></div>`;
+}
+
 function validationCard(report) {
   if (!report || !report.days) return "";
   const rate = n => n == null ? "－" : n.toFixed(1) + "%";
@@ -589,7 +613,7 @@ function validationCard(report) {
     ? `<br>${label}（${metric.n}件） ${metric.old.toFixed(digits)} → ${metric.new.toFixed(digits)}` : "";
   const row = (label, m) => `<tr><td>${label}</td><td>${m.points.toLocaleString()}点</td><td>${m.skip}</td><td>${rate(m.roi)}</td><td>${rate(m.stress_roi)}</td></tr>`;
   return `<div class="card"><h3>回収率重視の検証</h3>
-    <div class="sub">${esc(report.as_of)} 時点で${report.active ? "新方式" : "従来方式"}を採用。前日までの${report.days}日・${report.races}レースを各100円で再計算した参考値です。</div>
+    <div class="sub">${esc(report.as_of)} 時点で${report.adaptive?.active ? "券種別方式" : report.active ? "新方式" : "従来方式"}を採用。前日までの${report.days}日・${report.races}レースを各100円で再計算した参考値です。</div>
     <table class="stats"><thead><tr><th>方式</th><th>点数</th><th>見送り</th><th>回収率</th><th>最大除外</th></tr></thead>
     <tbody>${row("従来", report.current)}${row("新", report.candidate)}</tbody></table>
     <div class="sub">見送りは買い目がないレース数。最大除外は購入額を変えず、各方式で最大の払戻1件を差し引いた回収率です。</div>
@@ -602,6 +626,7 @@ function statsHTML(months, report) {
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
+  h += adaptiveCard(report);
   h += validationCard(report);
   h += block(`通算 ${all.length}日`, all);
   months.slice().reverse().forEach((M) => { h += block(`${M.month}`, Object.values(M.days)); });
