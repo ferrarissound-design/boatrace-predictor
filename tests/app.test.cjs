@@ -332,3 +332,22 @@ test("券種別の試算は上位3件を除いた成績と採用状況を明記"
   assert.match(card,/25.0% → 20.0%/);
   assert.match(card,/券種別の学習結果/);
 });
+
+test("成績に集中度・採用理由・時刻のない記録の扱いを表示",()=>{
+  const {run}=screen();
+  const report=JSON.parse(fs.readFileSync("docs/return_validation.json","utf8"));
+  const html=run(`monitorCard(${JSON.stringify(report)})`);
+  for (const re of [/95.2%/,/曜日別/,/児島/,/蓄積中/,/直近3日/,/従来方式/]) assert.match(html,re);
+  report.recorded.timed=22;
+  assert.match(run(`monitorCard(${JSON.stringify(report)})`),/最大累積赤字/);
+  assert.equal(run("monitorCard({})"),"");
+});
+
+test("予測のばらつきと本命艇の差を表示し、保留では非表示",()=>{
+  const {run}=screen();
+  const html=run(`var race2={live:true,pred_live:{uncertainty:{entropy:.85,boat:2,spread:.123,models:3}}};
+    uncertaintyCard(race2)`);
+  assert.match(html,/85 \/ 100/);
+  assert.match(html,/12.3ポイント/);
+  assert.equal(run("race2.hold=true;uncertaintyCard(race2)"),"");
+});

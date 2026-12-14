@@ -337,7 +337,7 @@ function renderRace(jcd, rno) {
       <tr><td></td><td colspan="5" class="reasons">${!r.hold && b.reasons.length ? "根拠: " + b.reasons.map((x) => esc(x.f)).join("・") : ""}</td></tr>`;
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
-  h += venueCard(r) + oddsCard(r);
+  h += uncertaintyCard(r) + venueCard(r) + oddsCard(r);
   h += scenarioCard(r);
   h += motorCard(boats);
   h += modeSwitch();
@@ -585,6 +585,35 @@ async function renderStats() {
   }
 }
 
+function uncertaintyCard(r) {
+  const u = (r.live ? r.pred_live : r.pred_pre)?.uncertainty;
+  if (r.hold || !u) return "";
+  return `<details class="card scenario"><summary>1着予測のばらつき　${Math.round(100*u.entropy)} / 100</summary>
+    <div class="sub">0は1艇に集中、100は出走艇が横並び。的中率ではありません。<br>
+    ${u.spread == null ? "比較できる別予測はありません。" : `${u.boat}号艇の1着確率は${u.models}通りの予測で最大${(100*u.spread).toFixed(1)}ポイントの差があります。`}</div></details>`;
+}
+
+function monitorCard(report) {
+  if (!report?.stability) return "";
+  const rate = n => n == null ? "－" : n.toFixed(1) + "%";
+  const names = {base:"従来",calibrated:"補正",adaptive:"券種別"};
+  const group = (name, parts) => `<details><summary>${name}</summary>
+    <table class="stats"><thead><tr><th>区分</th><th>点数</th><th>収支（円）</th><th>回収率</th></tr></thead>
+    <tbody>${Object.entries(parts).map(([k,[n,y]]) =>
+      `<tr><td>${esc(k)}</td><td>${n}</td><td>${(y-100*n).toLocaleString()}</td><td>${rate(y/n)}</td></tr>`).join("")}</tbody></table></details>`;
+  const risk = (label, s) => `<details><summary>${label}　${rate(s.roi)}（${s.points}点）</summary>
+    <div class="sub">1日ずつ除いた最低回収率 ${rate(s.without_day)}<br>1場ずつ除いた最低回収率 ${rate(s.without_venue)}<br>
+    ${s.timed ? `締切順で${s.timed}レース。最大連続不的中 ${s.misses}レース、最大連続赤字 ${s.streak}レース、最大累積赤字 ${s.deficit.toLocaleString()}円、資金の最大下落額 ${s.drawdown.toLocaleString()}円` : "締切順の記録を蓄積中です。"}
+    </div>${group("日別",s.groups.date)}${group("場別",s.groups.venue)}${group("曜日別",s.groups.weekday)}</details>`;
+  const guard = (label, s) => `<details><summary>${label}　${s.reasons.length ? "見合わせ" : "条件達成"}</summary>
+    <div class="sub">締切前の比較予想 ${s.points}点、回収率 ${rate(s.roi)}。直近3日の比較 ${s.count}件。<br>${s.reasons.map(esc).join("<br>")}</div></details>`;
+  return `<div class="card"><h3>収益の安定性と自動切り替え</h3>
+    <div class="sub">${esc(report.as_of)} 時点の回収率重視は${names[report.method]}方式。直近30日、各100円換算。締切前の履歴と照合した比較予想は${report.verified}レースです。</div>
+    ${risk("回収率重視の記録",report.recorded)}${risk("券種別の再計算",report.stability)}
+    ${guard("補正方式",report.forward)}${guard("券種別方式",report.adaptive.forward)}
+    <div class="sub">連続赤字と最大下落額は締切時刻があるレースのみ。見送りを除き、全券種の収支を合算。最大下落額は累積収支の最高値からその後の最安値までの差です。直近の確率誤差が従来方式を上回った方式は採用を停止します。</div></div>`;
+}
+
 function adaptiveCard(report) {
   const a = report?.adaptive;
   if (!a?.days) return "";
@@ -603,7 +632,7 @@ function adaptiveCard(report) {
     <table class="stats"><thead><tr><th>券種</th><th>期待値下限</th><th>点数</th><th>確率補正</th><th>倍率補正</th></tr></thead><tbody>${settings}</tbody></table>
     <div class="sub">下限は前日までの候補で比較し、30点未満なら110%を使用。右2列は各補正モデルの配分で、残りは元の確率と従来の想定倍率を使います。倍率は的中時の払戻から推定し、30的中未満は時間帯・オッズ帯の平均で補います。<br>
     誤差（従来 → 券種別）<br>確率の平均二乗誤差 ${err(a.brier,5)}<br>的中時の倍率の平均絶対誤差 ${err(a.mae,2)}<br>
-    14日以上、3方式とも1,000点以上、共通の的中30件以上で判定。両誤差が従来より小さく、収支が他の2方式を上回り、除外前後の各回収率が他の2方式と100%を上回る場合に採用します。</div></details></div>`;
+    14日以上、3方式とも1,000点以上、共通の的中30件以上で判定。両誤差が従来より小さく、収支が他の2方式を上回り、除外前後の各回収率が他の2方式と100%を上回る場合に再計算の条件を満たします。採用には締切前に保存した比較予想の検証も必要です。</div></details></div>`;
 }
 
 function validationCard(report) {
@@ -617,7 +646,7 @@ function validationCard(report) {
     <table class="stats"><thead><tr><th>方式</th><th>点数</th><th>見送り</th><th>回収率</th><th>最大除外</th></tr></thead>
     <tbody>${row("従来", report.current)}${row("新", report.candidate)}</tbody></table>
     <div class="sub">見送りは買い目がないレース数。最大除外は購入額を変えず、各方式で最大の払戻1件を差し引いた回収率です。</div>
-    <details><summary>新方式の採用条件</summary><div class="sub">新方式は確率とオッズを補正して最大3点に絞ります。直近30日で${report.min_days}日以上、両方式とも${report.min_points}点以上、共通の評価対象で的中30件以上が必要です。確率・オッズの誤差と収支が改善し、通常・最大除外の両方で回収率が従来方式と100%を上回ると採用します。将来の利益は保証されません。<br>誤差は従来 → 新の順で、小さいほど良好です。${error("予測確率の平均二乗誤差", report.brier, 5)}${error("的中時のオッズの平均絶対誤差", report.mae, 2)}</div></details></div>`;
+    <details><summary>新方式の採用条件</summary><div class="sub">新方式は確率とオッズを補正して最大3点に絞ります。直近30日で${report.min_days}日以上、両方式とも${report.min_points}点以上、共通の評価対象で的中30件以上が必要です。確率・オッズの誤差と収支が改善し、通常・最大除外の両方で回収率が従来方式と100%を上回ると再計算の条件を満たします。別途、締切前の比較予想も検証します。将来の利益は保証されません。<br>誤差は従来 → 新の順で、小さいほど良好です。${error("予測確率の平均二乗誤差", report.brier, 5)}${error("的中時のオッズの平均絶対誤差", report.mae, 2)}</div></details></div>`;
 }
 
 function statsHTML(months, report) {
@@ -626,6 +655,7 @@ function statsHTML(months, report) {
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
+  h += monitorCard(report);
   h += adaptiveCard(report);
   h += validationCard(report);
   h += block(`通算 ${all.length}日`, all);
