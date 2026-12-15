@@ -567,7 +567,7 @@ function block(title, days) {
   return h + `</div>`;
 }
 
-let view = 0;
+let view = 0, comparisonData = null;
 async function renderStats() {
   const id = ++view;
   setNav("stats");
@@ -579,6 +579,7 @@ async function renderStats() {
     if (!Array.isArray(idx.months)) throw new Error("Invalid history index");
     const months = await Promise.all(idx.months.map(m => getJSON(`data/history/${m}.json`, source)));
     if (id !== view) return;
+    comparisonData = idx.return_validation?.portfolios;
     const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
     $app.innerHTML = notice + (months.length ? statsHTML(months, idx.return_validation, idx.delivery)
       : deliveryCard([],idx.delivery) + '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
@@ -655,6 +656,86 @@ function validationCard(report) {
 
 const reviewRate = v => v == null ? "－" : v.toFixed(1)+"%";
 const reviewCI = pair => pair ? pair.map(v=>v.toFixed(1)).join("〜")+"%" : "日数不足";
+
+const plans = {
+  base:"従来", adaptive:"券種別", head1:"同じ1着は1点", head2:"同じ1着は2点",
+  top1:"上位1点", top2:"上位2点", diverse:"相関を抑制", variable:"点数可変", limited:"倍率上限"
+};
+const money = n => (n>0 ? "+" : "") + n.toLocaleString("ja-JP") + "円";
+
+function profitChart(data, first, second) {
+  const series = [first,second].map(k => [0,...data.methods[k].curve]);
+  const days = ["開始",...data.dates.map(d=>d.slice(5).replace("-","/"))];
+  const min = Math.min(...series.flat()), max = Math.max(...series.flat());
+  const unit = Math.max(100, 100*Math.ceil((max-min)/400));
+  const lo = Math.floor(min/unit), hi = Math.max(lo+1, Math.ceil(max/unit));
+  const x = i => 62 + i*285/(days.length-1);
+  const y = v => 13 + 135*(hi-v/unit)/(hi-lo);
+  const grid = [];
+  for(let j=lo;j<=hi;j++) {
+    const amount = j*unit, top = y(amount);
+    grid.push(`<line x1="61" y1="${top}" x2="348" y2="${top}" stroke="${j===0?"#8095aa":"#e5eaf0"}"/>
+      <text x="55" y="${top+4}" text-anchor="end">${amount.toLocaleString("ja-JP")}</text>`);
+  }
+  const labels=days.map((d,i)=>i===days.length-1 || (i%Math.ceil(days.length/6)===0 && x(days.length-1)-x(i)>41)
+    ? `<text x="${x(i)}" y="168" text-anchor="middle">${esc(d)}</text>`:"").join("");
+  const lines=series.map((values,j)=>`<g stroke="${j?"#ba4c0a":"#155694"}" stroke-width="2.6">
+    <polyline points="${values.map((v,i)=>x(i)+","+y(v)).join(" ")}" ${j?'stroke-dasharray="6 3"':""} fill="none"/>
+    ${values.map((v,i)=>`<circle cx="${x(i)}" cy="${y(v)}" r="2.4" fill="white"><title>${esc(days[i])} ${plans[j?second:first]} ${money(v)}</title></circle>`).join("")}</g>`).join("");
+  const legend = [first,second].map(k=>{
+    const m=data.methods[k];
+    return `<div><strong>${plans[k]}</strong><b>${money(m.net)}</b><small>${m.points.toLocaleString()}点・${reviewRate(m.roi)}</small></div>`;
+  }).join("");
+  return `<div class="curve-key">${legend}</div>
+    <svg class="profit-plot" viewBox="0 0 372 178" role="img" aria-label="日別累積収支（円）。実線は${plans[first]}、破線は${plans[second]}">${grid.join("")}${labels}${lines}</svg>
+    <details><summary>日別の累積収支（円）</summary>
+    <table><thead><tr><th>日付</th><th class="num">${plans[first]}</th><th class="num">${plans[second]}</th></tr></thead>
+    <tbody>${days.map((d,i)=>`<tr><td>${esc(d)}</td>${series.map(s=>`<td class="num">${money(s[i])}</td>`).join("")}</tr>`).join("")}</tbody></table></details>`;
+}
+
+function portfolioPanel(data, source) {
+  if (!data?.dates?.length) return "";
+  const select = (label,k) => `<label>${label}<select>${Object.entries(plans).map(([key,text])=>
+    `<option value="${key}" ${key===k?"selected":""}>${text}</option>`).join("")}</select></label>`;
+  const rows = Object.entries(plans).map(([k,label])=>{
+    const m = data.methods[k];
+    return `<tr><td>${label}</td><td class="num">${m.points}</td><td class="num">${reviewRate(m.roi)}</td>
+      <td class="num">${reviewRate(m.stress)}</td><td class="num">${m.timed ? m.misses : "－"}</td>
+      <td class="num">${m.timed ? m.drawdown.toLocaleString() : "－"}</td><td class="num">${reviewCI(m.ci)}</td></tr>`;
+  }).join("");
+  const counts=Object.entries(plans).map(([k,label])=>`<tr><td>${label}</td>${data.methods[k].counts.map(n=>`<td class="num">${n}</td>`).join("")}</tr>`).join("");
+  return `<section class="portfolio" data-comparison="${source}">
+    <div class="sub">${source==="published"?"締切前の公開版による比較":"過去の取得候補で再計算"}　${data.dates.length}日・${data.races}R・各100円</div>
+    <div class="curve-inputs">${select("実線","adaptive")}${select("破線","variable")}</div>
+    <div class="curve-result" aria-live="polite">${profitChart(data,"adaptive","variable")}</div>
+    <details><summary>9方式の回収率と最大下落額</summary>
+    <div class="odds-scroll"><table><thead><tr><th>方式</th><th>点数</th><th>回収率</th><th>上位3件除外</th><th>連敗</th><th>下落額（円）</th><th>95%信頼区間</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <div class="sub">投入額を変えず払戻上位3件を除外。連敗は最長の連続不的中、下落額は累積収支のピークからの最大下落で、ともに締切順が分かる分を集計します。</div></details>
+    <details><summary>点数別のレース数</summary>
+    <table><thead><tr><th>方式</th><th class="num">見送り</th><th class="num">1点</th><th class="num">2点</th><th class="num">3点以上</th></tr></thead><tbody>${counts}</tbody></table></details>
+    </section>`;
+}
+
+function portfolioCard(data) {
+  if (!data?.replay && !data?.published) return "";
+  return `<div class="card"><h3>買い目の選び方と仮想収支</h3>
+    <div class="sub">比較専用。追加の7方式は実際の買い目に反映していません。購入点数や見送りの数が異なるため、収支と回収率を合わせて確認してください。</div>
+    ${data.published ? portfolioPanel(data.published, "published") : '<p class="sub">公開版の実績は導入後の結果照合から集計します。</p>'}
+    ${data.published ? `<details><summary>過去の候補でも比較する</summary>${portfolioPanel(data.replay,"replay")}</details>` : portfolioPanel(data.replay,"replay")}
+    <details><summary>各方式の違い</summary><div class="sub">券種別の上位3点から、同じ艇を1着とする単勝・2連単・3連単を1点または2点までに制限した場合と、上位1点・2点までに絞った場合を比較します。<br>
+    相関を抑制する方式は、通常6艇の着順120通りを等重みで比較し、同時に的中しやすい組を減らします。点数可変は収益の見込みとばらつきから見送りを含む最大3点を選びます。倍率上限は想定倍率を30倍までとして選び、集計には実際の払戻を使います。</div></details></div>`;
+}
+
+function priceCard(errors) {
+  if (!errors?.all) return "";
+  const render = (name,table) => `<details ${name==="全券種"?"open":""}><summary>${name}（${table[0][0]}件）</summary>
+    <table><thead><tr><th>締切まで</th><th class="num">取得倍率</th><th class="num">従来補正</th><th class="num">券種別補正</th></tr></thead>
+    <tbody>${[5,3,1,0].map(t=>`<tr><td>${t?t+"分前":"最終"}</td>${table[t].slice(1).map(n=>`<td class="num">${n.toFixed(2)}</td>`).join("")}</tr>`).join("")}</tbody></table></details>`;
+  return `<div class="card"><h3>締切までの時間と払戻倍率の誤差</h3>
+    <div class="sub">4時点で比較できる同じ的中組について、実際の払戻倍率との差を絶対値で平均（倍）。小さいほど正確です。返還・特払いを除き、複勝の取得倍率は下限を使用。復元分は当時の候補と前日までの実績から補正を再計算しています。</div>
+    ${render("全券種",errors.all)}${KEYS.filter(k=>errors[k]).map(k=>render(BET_NAMES[k],errors[k])).join("")}</div>`;
+}
 
 function timingCard(report) {
   const timing = report?.timing;
@@ -755,7 +836,9 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += deliveryCard(all, delivery);
+  h += portfolioCard(report?.portfolios);
   h += timingCard(report);
+  h += priceCard(report?.timing?.errors);
   h += diagnosisCard(report);
   h += monitorCard(report);
   h += adaptiveCard(report);
@@ -841,7 +924,15 @@ function tick() {
   }
   setTimeout(tick, 60000 - Date.now() % 60000);
 }
+function comparePlans(event) {
+  const panel=event.target.closest("[data-comparison]");
+  if (!panel) return;
+  const [a,b]=panel.querySelectorAll("select");
+  const data=comparisonData?.[panel.dataset.comparison];
+  if (data) panel.querySelector(".curve-result").innerHTML=profitChart(data,a.value,b.value);
+}
 window.addEventListener("hashchange", route);
+$app.addEventListener("change", comparePlans);
 $app.addEventListener("click", (e) => {
   const b = e.target.closest && e.target.closest("[data-mode]");
   if (b) setMode(b.dataset.mode);

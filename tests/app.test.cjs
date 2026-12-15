@@ -390,3 +390,29 @@ test("公開版の全体と比較可能レースを区別して連敗と除外�
   for(const re of [/825R/,/620R/,/95%信頼区間/,/103.4%/,/最大連続不的中 46R/,/89点/,/48,910円/,/レース見送り/]) assert.match(html,re);
   assert.equal(run("timingCard({})+diagnosisCard(null)"),"");
 });
+
+test("収支グラフは比較方式を切り替えても公開版と再計算を混ぜない",()=>{
+  const fixture=JSON.parse(fs.readFileSync("docs/portfolios_20261215.json","utf8"));
+  const result={};
+  const panel={dataset:{comparison:"replay"},querySelectorAll:()=>[{value:"base"},{value:"head1"}],
+    querySelector:()=>result};
+  const {run}=screen(null,{fixture, panel});
+  const html=run("comparisonData=fixture.portfolios; portfolioCard(comparisonData)+priceCard(fixture.timing.errors)");
+  assert.match(html,/実線は券種別、破線は点数可変/);
+  assert.match(html,/上位3件除外/);
+  assert.match(html,/全券種（455件）/);
+  assert.match(html,/77\.2%/);
+  run("comparePlans({target:{closest:()=>panel}})");
+  assert.match(result.innerHTML,/実線は従来、破線は同じ1着は1点/);
+  assert.match(result.innerHTML,/\+15,000円/);
+  panel.dataset.comparison="published";
+  run(`comparisonData.published=JSON.parse(JSON.stringify(comparisonData.replay));
+       comparisonData.published.dates=["2026-12-15"];
+       for (const m of Object.values(comparisonData.published.methods)) {
+         Object.assign(m,{net:0,curve:[0],points:0,roi:null});
+       }
+       comparePlans({target:{closest:()=>panel}})`);
+  assert.match(result.innerHTML,/12\/15/);
+  assert.doesNotMatch(result.innerHTML,/15,000|NaN|undefined|Infinity/);
+  assert.equal(run("portfolioCard(null)+portfolioCard({})+priceCard({})"),"");
+});

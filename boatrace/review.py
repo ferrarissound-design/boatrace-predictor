@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from . import audit, monitor
-from .model import settle
+from .model import settle, winning_payout
 
 MINUTES = (5, 3, 1, 0)
 MODES = ("hit", "value", "return")
@@ -27,6 +27,67 @@ def interval(daily):
     return np.percentile(paid[n > 0]/n[n > 0], [2.5, 97.5]).round(1).tolist()
 
 
+def price_forecasts(audit_scores):
+    """締切前の同一候補で従来と券種別の想定払戻倍率を対にする。"""
+    return [[bt, combo, base, forecast]
+            for (bt, combo), (_, _, _, base, _, forecast) in audit_scores.items()]
+
+
+def _prices(r, sample, date):
+    value = r.get("value_picks")
+    if r.get("hold") or not value:
+        return {}
+    forecasts = (r.get("trial") or {}).get("prices")
+    if forecasts is None and sample is not None and r.get("odds_at"):
+        # 旧公開版に想定倍率がない場合のみ、前日までの集計で再計算。
+        delta = audit.deadline(date, r["deadline"]) - dt.datetime.fromisoformat(r["odds_at"])
+        if delta.total_seconds() <= 0:
+            return {}
+        scores = {}
+        sample.policy.select(value, round(delta.total_seconds()/60, 1), scores)
+        forecasts = price_forecasts(scores)
+    if not forecasts:
+        return {}
+    raw = {(bt, x["combo"]): x["odds"] for bt, items in value.items() for x in items}
+    return {(bt, c): (raw[bt, c], base, forecast) for bt, c, base, forecast in forecasts
+            if (bt, c) in raw}
+
+
+def price_errors(snapshots, payments, sample=None, date=None):
+    """4時点すべてに存在する的中組だけを比較。返還、特払いは除く。"""
+    totals = {}
+    for key, versions in snapshots.items():
+        if key not in payments or len(versions) != len(MINUTES):
+            continue
+        pay, refunds = payments[key]
+        prices = {minute: _prices(r, sample, date) for minute, (_, r) in versions.items()}
+        common = set.intersection(*(set(group) for group in prices.values()))
+        for bt, combo in sorted(common):
+            yen = winning_payout(bt, combo, pay)
+            if not yen or "特払" in (pay.get(bt + "_note") or "") or any(int(c) in refunds for c in combo.split("-")):
+                continue
+            table = totals.setdefault(bt, {str(t): [0, 0., 0., 0.] for t in MINUTES})
+            for minute, group in prices.items():
+                row = table[str(minute)]
+                row[0] += 1
+                for i, price in enumerate(group[bt, combo], 1):
+                    row[i] += abs(price - yen/100)
+    return totals
+
+
+def price_report(days):
+    out = {}
+    for day in days.values():
+        for bt, by_time in day.get("price_errors", {}).items():
+            for minute, row in by_time.items():
+                for label in (bt, "all"):
+                    total = out.setdefault(label, {}).setdefault(minute, [0, 0., 0., 0.])
+                    for i, v in enumerate(row):
+                        total[i] += v
+    return {bt: {t: [n] + [round(e/n, 3) for e in errors] for t, (n, *errors) in table.items() if n}
+            for bt, table in out.items()}
+
+
 class Timing:
     """各締切の指定分前までに公開済みだった最終版を保持。保留も上書きする。"""
     def __init__(self):
@@ -43,7 +104,7 @@ class Timing:
             if old is None or stamp >= old[0]:
                 self.snapshots[key][minutes] = (stamp, r)
 
-    def results(self, payments):
+    def results(self, payments, sample=None, date=None):
         out = {m: {str(t): [0, 0, 0] for t in MINUTES} for m in MODES}
         final = {m: [0, 0, 0] for m in MODES}
         for key, versions in self.snapshots.items():
@@ -69,7 +130,7 @@ class Timing:
                             c = x if isinstance(x, str) else x["combo"]
                             bucket[1] += 1
                             bucket[2] += settle(bt, c, pay, refunds)
-        return dict(paired=out, final=final)
+        return dict(paired=out, final=final, price_errors=price_errors(self.snapshots, payments, sample, date))
 
 
 def timing_report(days):

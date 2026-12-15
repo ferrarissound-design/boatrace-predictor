@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import audit, http, live, monitor, motor, publication, return_validation, returns, review, scenario, signals, venue
+from . import audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, scenario, signals, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -591,6 +591,8 @@ def _score_public(day, rec, release, pay, ref):
     if trial and trial.get("version") == 1 and version["value_picks"] is not None:
         vp = _value_results(version["value_picks"], pay, ref)
         rec["published_trial"] = monitor.score(trial, vp)
+        if trial.get("portfolios_v1"):
+            rec["portfolios_v1"] = portfolios.score_saved(trial["portfolios_v1"], vp)
 
 
 def settle_day(P: dict) -> bool:

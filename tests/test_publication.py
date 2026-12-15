@@ -34,7 +34,11 @@ def test_last_on_time_release_wins_even_when_followed_by_failure_and_late_releas
     assert day["published"]["value"]["races"] == 1
     assert day["published"]["value"]["skip"] == 0
     assert day["pred_value"]["skip"] == 1
-    assert day["list"][0]["published_trial"]
+    first = day["list"][0]
+    assert first["published_trial"]
+    assert set(first["portfolios_v1"]) == set(shown[4,1][2]["trial"]["portfolios_v1"])
+    assert first["portfolios_v1"]["adaptive"][:2] == first["published_trial"]["adaptive"][:2]
+    assert all("portfolios_v1" not in race for race in day["list"][1:])
     assert day["delivery"]["attempts"] == 4
     assert day["delivery"]["successes"] == 3
     assert day["delivery"]["average"] == 60

@@ -9,12 +9,17 @@ METHODS = ("base", "calibrated", "adaptive")
 
 
 def forecast(sample, value, minutes):
+    from . import portfolios, review
+
     rates = sample.policy.rates
     scores, audit = {}, {}
     calibrated = sample.select(value, rates, minutes, scores)
-    adaptive, _, _ = sample.policy.select(value, minutes, audit)
+    adaptive, ranked, group = sample.policy.select(value, minutes, audit)
     picks = (return_picks(value, rates), calibrated, adaptive)
-    return dict(version=1, choices={name: [[bt, x["combo"]] for bt, xs in selected.items() for x in xs]
+    variants = portfolios.variants(picks[0], sample.policy.eligible(ranked, group))
+    return dict(version=1, portfolios_v1={k: list(map(list, v)) for k, v in variants.items()},
+                prices=review.price_forecasts(audit),
+                choices={name: [[bt, x["combo"]] for bt, xs in selected.items() for x in xs]
                                    for name, selected in zip(METHODS, picks)},
                 probabilities=[[bt, c, p, round(scores[bt, c][0], 7), round(prob, 7)]
                                for (bt, c), (p, _, prob, *_) in audit.items()])
