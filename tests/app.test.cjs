@@ -416,3 +416,33 @@ test("収支グラフは比較方式を切り替えても公開版と再計算�
   assert.doesNotMatch(result.innerHTML,/15,000|NaN|undefined|Infinity/);
   assert.equal(run("portfolioCard(null)+portfolioCard({})+priceCard({})"),"");
 });
+
+test("共通レースの予算・入れ替え差額・2連複の条件を明示し、旧公開版を区別",()=>{
+  const {study}=JSON.parse(fs.readFileSync("docs/study_20261217.json","utf8"));
+  const {run}=screen(null,{study});
+  const html=run("studyPanel(study.replay)");
+  assert.match(html,/同じ予算で比較　334R/);
+  assert.match(html,/1レース600円/);
+  assert.match(html,/10倍上限/);
+  assert.match(html,/改善6R・悪化2R・同額35R/);
+  assert.match(html,/2連複の見送り 208点・見送った分の払戻 12,610円/);
+  assert.match(html,/多摩川 10R/);
+  assert.match(html,/最大の悪化　-870円/);
+  assert.doesNotMatch(html,/NaN|undefined|Infinity/);
+  const published=run("studyPanel(study.published)");
+  assert.match(published,/同じ予算で比較　8R/);
+  assert.doesNotMatch(published,/最大の悪化/);
+  assert.equal(run("studyPanel(null)"),"");
+  assert.match(run("equalBudget({races:0})"),/まだありません/);
+});
+
+test("確率誤差の記録不足と悪化の警告を区別する",()=>{
+  const {run}=screen();
+  assert.equal(run("driftSummary({})"),"");
+  run("var sample={recent_points:10,recent_roi:50,robust:0,drift:{checked:0,alerts:[]}}");
+  assert.match(run("driftSummary(sample)"),/記録不足/);
+  run("sample.drift={checked:1,alerts:[{label:'<場>',old:.02,recent:.04,counts:[101,120]}]}");
+  const html=run("driftSummary(sample)");
+  assert.match(html,/&lt;場&gt;　0.0200 → 0.0400/);
+  assert.match(html,/直近3日の回収率 50.0%/);
+});

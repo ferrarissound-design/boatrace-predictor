@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, scenario, signals, venue
+from . import audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -592,7 +592,11 @@ def _score_public(day, rec, release, pay, ref):
         vp = _value_results(version["value_picks"], pay, ref)
         rec["published_trial"] = monitor.score(trial, vp)
         if trial.get("portfolios_v1"):
-            rec["portfolios_v1"] = portfolios.score_saved(trial["portfolios_v1"], vp)
+            choices = trial["portfolios_v1"]
+            rec["portfolios_v1"] = portfolios.score_saved(choices, vp)
+            if "quinella_v1" in trial:
+                amounts = {(bt, c): yen for bt, items in vp.items() for c, _, _, _, yen, _ in items}
+                rec["study_v1"] = safety.differences(choices, trial["quinella_v1"], amounts)
 
 
 def settle_day(P: dict) -> bool:

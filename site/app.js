@@ -611,11 +611,17 @@ function monitorCard(report) {
     ${s.timed ? `締切順で${s.timed}レース。最大連続不的中 ${s.misses}レース、最大連続赤字 ${s.streak}レース、最大累積赤字 ${s.deficit.toLocaleString()}円、資金の最大下落額 ${s.drawdown.toLocaleString()}円` : "締切順の記録を蓄積中です。"}
     </div>${group("日別",s.groups.date)}${group("場別",s.groups.venue)}${group("曜日別",s.groups.weekday)}</details>`;
   const guard = (label, s) => `<details><summary>${label}　${s.reasons.length ? "見合わせ" : "条件達成"}</summary>
+    ${driftSummary(s)}
     <div class="sub">締切前の比較予想 ${s.points}点、回収率 ${rate(s.roi)}。直近3日の比較 ${s.count}件。<br>${s.reasons.map(esc).join("<br>")}</div></details>`;
   return `<div class="card"><h3>収益の安定性と自動切り替え</h3>
     <div class="sub">${esc(report.as_of)} 時点の回収率重視は${names[report.method]}方式。直近30日、各100円換算。締切前に公開した比較予想は${report.verified}レースです。</div>
     ${risk("取得時の回収率重視",report.recorded)}${risk("券種別の再計算",report.stability)}
+    ${[report.base_drift,report.forward.drift,report.adaptive.forward.drift].some(d=>d?.alerts.length) ? '<p class="banner warn">一部の場・時間帯で確率誤差が悪化しています。各方式の内訳をご確認ください。</p>' : ""}
+    ${report.base_drift ? `<details><summary>従来方式の場別・時間帯別の誤差</summary><p class="sub">${driftMessage(report.base_drift)}</p></details>` : ""}
     ${guard("補正方式",report.forward)}${guard("券種別方式",report.adaptive.forward)}
+    <details><summary>不調の検出と採用停止の条件</summary>
+      <p class="sub">直近3日の比較が30点未満、回収率が80%未満、または直近30日の最多払戻1レース分を差し引いた回収率が100%以下なら、その方式を採用しません。券種別・補正の順で条件を確認し、両方が未達なら従来に戻します。</p>
+      <p class="sub">場別・締切時間帯別に直近3日をその前の27日と比較。双方10レース・候補100件以上で予測確率の平均二乗誤差が0.005以上かつ25%以上増えた区分を表示します。区分別の警告だけでは方式を変更しません。</p></details>
     <div class="sub">連続赤字と最大下落額は締切時刻があるレースのみ。見送りを除き、全券種の収支を合算。最大下落額は累積収支の最高値からその後の最安値までの差です。直近の確率誤差が従来方式を上回った方式は採用を停止します。</div></div>`;
 }
 
@@ -693,7 +699,65 @@ function profitChart(data, first, second) {
     <tbody>${days.map((d,i)=>`<tr><td>${esc(d)}</td>${series.map(s=>`<td class="num">${money(s[i])}</td>`).join("")}</tr>`).join("")}</tbody></table></details>`;
 }
 
-function portfolioPanel(data, source) {
+function driftMessage(d) {
+  return !d.checked ? "場別・時間帯別の比較は記録不足です。" :
+    d.alerts.length ? d.alerts.map(a=>`${esc(a.label)}　${a.old.toFixed(4)} → ${a.recent.toFixed(4)}（${a.counts.join(" → ")}件）`).join("<br>") :
+    `比較できた${d.checked}区分で誤差の悪化は検出されませんでした。`;
+}
+
+function driftSummary(s) {
+  if (!s.drift) return "";
+  return `<p class="sub">直近3日の回収率 ${reviewRate(s.recent_roi)}（${s.recent_points}点）<br>
+    最多払戻の1レース分を差し引いた回収率 ${reviewRate(s.robust)}<br>${driftMessage(s.drift)}</p>`;
+}
+
+function equalBudget(e) {
+  if (!e.races) return '<p class="sub">全9方式が選んだ共通レースはまだありません。</p>';
+  const rows = Object.entries(e.methods).map(([name,m])=>`<tr><td>${plans[name]}<br><small>${money(m.net)}</small></td>
+    <td class="num">${reviewRate(m.roi)}</td>
+    <td class="num">${reviewRate(m.capped)}</td><td class="num">${reviewRate(m.stress)}</td></tr>`).join("");
+  return `<details><summary>同じ予算で比較　${e.races}R</summary>
+    <p class="sub">全9方式が1点以上を選んだ${e.days}日・${e.races}レースのみ。各方式で1レース${e.budget}円を点数で均等に割った理論値です。端数を含み、見送りの効果は含みません。</p>
+    <div class="odds-scroll"><table class="budget"><thead><tr><th>方式・収支</th><th class="num">回収率</th>
+      <th class="num">${e.cap}倍上限</th><th class="num">最大除外</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="sub">投入額を固定し、各レースの払戻合計を予算の${e.cap}倍までに制限した場合と、最大の1レースの払戻を差し引いた場合を別々に試しています。</p></details>`;
+}
+
+function changeExample(label, row) {
+  if (!row) return "";
+  const bets = xs => xs.map(([bt,c,y])=>`${BET_NAMES[bt]} ${esc(c)}（払戻${y.toLocaleString()}円）`).join("、") || "なし";
+  return `<p class="sub"><strong>${label}　${money(row.delta)}</strong><br>${esc(row.day)} ${esc(row.venue)} ${row.race}R<br>
+    外した買い目　${bets(row.removed)}<br>加えた買い目　${bets(row.added)}</p>`;
+}
+
+function studyPanel(data) {
+  if (!data) return "";
+  const budget = equalBudget(data.equal);
+  if (!data.detailed) return budget + '<p class="sub">買い目の変更内訳は記録開始後の公開版から集計します。</p>';
+  const rate = ([n,y])=>reviewRate(n ? y/n : null);
+  const amounts = ([n,y]) => `${n}点・${rate([n,y])}・${money(y-100*n)}`;
+  const [skipped, lost] = data.changes.screen.removed.quinella || [0,0];
+  const rows = Object.entries(data.bands).map(([band,pair])=>`<tr><td>${esc(band)}</td><td class="num">${pair[0]}</td><td class="num">${rate(pair)}</td></tr>`).join("");
+  const change = (name,label)=>{
+    const m = data.changes[name];
+    const parts = (group,sign)=>Object.entries(group).map(([bt,[n,paid]])=>
+      `${BET_NAMES[bt]} ${n}点 ${money(sign*(paid-100*n))}`).join("、") || "なし";
+    return `<details><summary>${label}　${money(m.delta)}</summary>
+      <p class="sub">変更した${m.better+m.worse+m.flat}Rのうち改善${m.better}R・悪化${m.worse}R・同額${m.flat}R。<br>
+      外した効果　${parts(m.removed,-1)}<br>加えた効果　${parts(m.added,1)}</p>
+      ${changeExample("最大の改善",m.best)}${changeExample("最大の悪化",m.worst)}</details>`;
+  };
+  return budget + `<details><summary>買い目変更による収支差　${data.detailed}R</summary>
+    <p class="sub">券種別方式と比較できる${data.detailed}レース。1点100円で、見送りによる差も含みます。</p>
+    ${change("diverse","相関を抑制")}${change("variable","点数可変")}${change("screen","2連複の追加条件")}
+    <p class="sub">2連複の補正後期待値別の内訳</p>
+    ${rows ? `<table><thead><tr><th>期待値帯</th><th class="num">点数</th><th class="num">回収率</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="sub">対象なし</p>'}
+    <p class="sub">2連複の見送り ${skipped}点・見送った分の払戻 ${lost.toLocaleString()}円</p>
+    <p class="sub">全券種の合計<br>適用前　${amounts(data.before)}<br>適用後　${amounts(data.after)}</p>
+    <p class="sub">追加条件は比較専用。前日までの30日間で2連複の候補が30点以上あり、最大払戻1件を差し引いても回収率100%を超えた下限を使います。条件がそろわない日は2連複を見送り、補充しません。</p></details>`;
+}
+
+function portfolioPanel(data, source, study) {
   if (!data?.dates?.length) return "";
   const select = (label,k) => `<label>${label}<select>${Object.entries(plans).map(([key,text])=>
     `<option value="${key}" ${key===k?"selected":""}>${text}</option>`).join("")}</select></label>`;
@@ -714,15 +778,17 @@ function portfolioPanel(data, source) {
     <div class="sub">投入額を変えず払戻上位3件を除外。連敗は最長の連続不的中、下落額は累積収支のピークからの最大下落で、ともに締切順が分かる分を集計します。</div></details>
     <details><summary>点数別のレース数</summary>
     <table><thead><tr><th>方式</th><th class="num">見送り</th><th class="num">1点</th><th class="num">2点</th><th class="num">3点以上</th></tr></thead><tbody>${counts}</tbody></table></details>
+    ${studyPanel(study)}
     </section>`;
 }
 
-function portfolioCard(data) {
+function portfolioCard(data, study) {
   if (!data?.replay && !data?.published) return "";
   return `<div class="card"><h3>買い目の選び方と仮想収支</h3>
     <div class="sub">比較専用。追加の7方式は実際の買い目に反映していません。購入点数や見送りの数が異なるため、収支と回収率を合わせて確認してください。</div>
-    ${data.published ? portfolioPanel(data.published, "published") : '<p class="sub">公開版の実績は導入後の結果照合から集計します。</p>'}
-    ${data.published ? `<details><summary>過去の候補でも比較する</summary>${portfolioPanel(data.replay,"replay")}</details>` : portfolioPanel(data.replay,"replay")}
+    ${study ? `<div class="sub">今回の比較用2連複　${study.quinella_cut == null ? "見送り" : "補正後期待値"+Math.round(study.quinella_cut*100)+"%以上"}</div>` : ""}
+    ${data.published ? portfolioPanel(data.published, "published", study?.published) : '<p class="sub">公開版の実績は導入後の結果照合から集計します。</p>'}
+    ${data.published ? `<details><summary>過去の候補でも比較する</summary>${portfolioPanel(data.replay,"replay",study?.replay)}</details>` : portfolioPanel(data.replay,"replay",study?.replay)}
     <details><summary>各方式の違い</summary><div class="sub">券種別の上位3点から、同じ艇を1着とする単勝・2連単・3連単を1点または2点までに制限した場合と、上位1点・2点までに絞った場合を比較します。<br>
     相関を抑制する方式は、通常6艇の着順120通りを等重みで比較し、同時に的中しやすい組を減らします。点数可変は収益の見込みとばらつきから見送りを含む最大3点を選びます。倍率上限は想定倍率を30倍までとして選び、集計には実際の払戻を使います。</div></details></div>`;
 }
@@ -836,7 +902,7 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += deliveryCard(all, delivery);
-  h += portfolioCard(report?.portfolios);
+  h += portfolioCard(report?.portfolios, report?.study);
   h += timingCard(report);
   h += priceCard(report?.timing?.errors);
   h += diagnosisCard(report);
