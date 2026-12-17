@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from .config import VENUES
 from .returns import return_picks
+from . import safety
 
 METHODS = ("base", "calibrated", "adaptive")
 
@@ -16,8 +17,10 @@ def forecast(sample, value, minutes):
     calibrated = sample.select(value, rates, minutes, scores)
     adaptive, ranked, group = sample.policy.select(value, minutes, audit)
     picks = (return_picks(value, rates), calibrated, adaptive)
-    variants = portfolios.variants(picks[0], sample.policy.eligible(ranked, group))
+    eligible = sample.policy.eligible(ranked, group)
+    variants = portfolios.variants(picks[0], eligible)
     return dict(version=1, portfolios_v1={k: list(map(list, v)) for k, v in variants.items()},
+                quinella_v1=safety.screen(eligible, sample.policy.quinella_cut),
                 prices=review.price_forecasts(audit),
                 choices={name: [[bt, x["combo"]] for bt, xs in selected.items() for x in xs]
                                    for name, selected in zip(METHODS, picks)},
@@ -76,7 +79,7 @@ def row(day, r, n, paid, hit=False):
 
 
 def guard(days, end, report):
-    records = [(day, r) for day, races in days.items() if (end-day).days <= 30 for r in races]
+    records = [(day, r) for day, races in days.items() if 0 < (end-day).days <= 30 for r in races]
     actual = []
     trials = []
     for day, r in records:
@@ -87,6 +90,8 @@ def guard(days, end, report):
             trials.append((day, r))
     report["recorded"] = summary(actual)
     report["verified"] = len(trials)
+    if trials:
+        report["base_drift"] = safety.drift(trials, end, "base")
     recent = [(d, r) for d, r in trials if (end-d).days <= 3]
     for name, target in (("calibrated", report), ("adaptive", report["adaptive"])):
         rows = []
@@ -109,6 +114,20 @@ def guard(days, end, report):
             reasons.append("直近3日の確率比較が100件未満")
         elif stats[name+"_brier"] > stats["base_brier"]:
             reasons.append("直近3日の確率誤差が従来方式より悪化")
+        if trials:
+            latest = [r["published_trial"][name] for _, r in recent]
+            points = sum(x[0] for x in latest)
+            recent_roi = sum(x[1] for x in latest)/points if points else None
+            largest = max(row[5] for row in rows)
+            robust = (sum(row[5] for row in rows)-largest)/stats["points"] if stats["points"] else None
+            if points < 30:
+                reasons.append("直近3日の比較予想が30点未満")
+            elif recent_roi < 80:
+                reasons.append("直近3日の回収率が80%未満")
+            if robust is not None and robust <= 100:
+                reasons.append("最多払戻の1レースを差し引くと回収率100%以下")
+            stats.update(recent_points=points, recent_roi=recent_roi, robust=robust,
+                         drift=safety.drift(trials, end, name))
         stats.update(reasons=reasons, count=count)
         target["forward"] = stats
         target["active"] = not reasons

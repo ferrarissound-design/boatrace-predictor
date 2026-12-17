@@ -162,8 +162,10 @@ def validate(history, date):
         if day >= end - window:
             for r in races:
                 if r.get("portfolios_v1"):
-                    forward.add(day, r, r["portfolios_v1"])
+                    forward.add(day, r, r["portfolios_v1"], r.get("study_v1"))
     report["portfolios"] = dict(replay=replay.portfolios.report(), published=forward.report())
+    report["study"] = dict(replay=replay.portfolios.study.report(), published=forward.study.report(),
+                           quinella_cut=policy.quinella_cut)
     monitor.guard(observed, end, report)
     return sample, report
 

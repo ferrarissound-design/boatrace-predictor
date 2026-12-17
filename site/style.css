@@ -121,3 +121,9 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .curve-key b { display:block; font-size:18px; font-variant-numeric:tabular-nums; }
 .profit-plot { display:block; width:100%; max-width:570px; margin:0 auto; fill:var(--sub); font:12px sans-serif; }
 .portfolio .odds-scroll table { min-width:520px; }
+.portfolio .odds-scroll .budget { min-width:0; }
+.budget small { color:var(--sub); font-variant-numeric:tabular-nums; }
+@media (max-width:400px) {
+  .portfolio .budget :is(th,td) { padding:5px 2px; font-size:12px; }
+  .portfolio .budget th { font-size:11px; }
+}

@@ -4,7 +4,7 @@ from functools import lru_cache
 from itertools import combinations, permutations
 from math import sqrt
 
-from . import monitor, review
+from . import monitor, review, safety
 
 ORDERS = tuple(permutations("123456", 3))
 METHODS = ("base", "adaptive", "head1", "head2", "top1", "top2", "diverse", "variable", "limited")
@@ -104,10 +104,12 @@ class Comparison:
         self.counts = defaultdict(Counter)
         self.races = 0
         self.days = set()
+        self.study = safety.Study(METHODS)
 
-    def add(self, day, race, scores):
+    def add(self, day, race, scores, detail=None):
         if not all(k in scores for k in METHODS):
             return
+        self.study.add(day, race, scores, detail)
         self.races += 1
         self.days.add(str(day))
         for method in METHODS:

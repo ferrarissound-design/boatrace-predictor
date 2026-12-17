@@ -6,7 +6,7 @@ from math import log
 
 import numpy as np
 
-from . import portfolios, review
+from . import portfolios, review, safety
 from .returns import bucket, return_picks
 
 CUTS = (1.10, 1.25, 1.50, 2.00)
@@ -107,6 +107,15 @@ class Policy:
         self.sample = sample
         self.rates = sample.rates()
         self.settings = {bt: feedback.settings(bt) for bt in sorted({k[0] for k in self.rates})}
+        # 比較専用。過去の最大払戻を引いても原価を超える最も低い下限。
+        minimum = self.settings.get("quinella", {}).get("threshold")
+        self.quinella_cut = None
+        if minimum is not None:
+            for cut in CUTS:
+                history = feedback.cuts["quinella", cut]
+                if cut >= minimum and history.points >= MIN_SUPPORT and history.summary()["stress_roi"] > 100:
+                    self.quinella_cut = cut
+                    break
         # 上位候補の平均払戻が原価を割った時間帯・期待値帯。
         self.avoid = {k for k, r in feedback.groups.items()
                       if r.races >= MIN_SUPPORT and r.paid < 100*r.points}
@@ -229,8 +238,11 @@ class Replay:
             self.blocked += group in policy.avoid
             methods = dict(base=return_picks(value, policy.rates), calibrated=calibrated, adaptive=picks)
             self.diagnostics.observe(day, race, methods, amounts, excluded, ranked, group, policy)
-            choices = portfolios.variants(methods["base"], policy.eligible(ranked, group))
-            self.portfolios.add(day, race, portfolios.score(choices, amounts, excluded))
+            eligible = policy.eligible(ranked, group)
+            choices = portfolios.variants(methods["base"], eligible)
+            check = safety.screen(eligible, policy.quinella_cut)
+            detail = safety.differences(choices, check, amounts)
+            self.portfolios.add(day, race, portfolios.score(choices, amounts, excluded), detail)
             for name, selected in methods.items():
                 self.results[name].add([amounts[k] for k in review.tickets(selected)])
             for bt in sorted(policy.settings.keys() | self.by_type.keys() | picks.keys()):

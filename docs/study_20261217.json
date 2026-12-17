@@ -1,0 +1,410 @@
+{
+  "as_of": "2026-12-17",
+  "study": {
+    "replay": {
+      "races": 1006,
+      "equal": {
+        "races": 334,
+        "days": 7,
+        "budget": 600,
+        "cap": 10,
+        "methods": {
+          "base": {
+            "roi": 109.93,
+            "net": 19900,
+            "capped": 73.89,
+            "stress": 90.24
+          },
+          "adaptive": {
+            "roi": 102.37,
+            "net": 4750,
+            "capped": 55.58,
+            "stress": 82.68
+          },
+          "head1": {
+            "roi": 109.31,
+            "net": 18650,
+            "capped": 53.94,
+            "stress": 89.62
+          },
+          "head2": {
+            "roi": 103.16,
+            "net": 6330,
+            "capped": 55.14,
+            "stress": 83.47
+          },
+          "top1": {
+            "roi": 116.11,
+            "net": 32280,
+            "capped": 44.82,
+            "stress": 78.14
+          },
+          "top2": {
+            "roi": 111.69,
+            "net": 23430,
+            "capped": 51.98,
+            "stress": 92.01
+          },
+          "diverse": {
+            "roi": 106.68,
+            "net": 13390,
+            "capped": 59.9,
+            "stress": 87.0
+          },
+          "variable": {
+            "roi": 70.64,
+            "net": -58840,
+            "capped": 58.66,
+            "stress": 63.57
+          },
+          "limited": {
+            "roi": 64.67,
+            "net": -70810,
+            "capped": 55.21,
+            "stress": 57.6
+          }
+        }
+      },
+      "detailed": 1006,
+      "changes": {
+        "diverse": {
+          "removed": {
+            "trifecta": [
+              20,
+              100
+            ],
+            "exacta": [
+              19,
+              480
+            ],
+            "quinella": [
+              6,
+              1310
+            ]
+          },
+          "added": {
+            "trifecta": [
+              29,
+              2770
+            ],
+            "exacta": [
+              10,
+              6300
+            ],
+            "quinella": [
+              6,
+              500
+            ]
+          },
+          "better": 6,
+          "worse": 2,
+          "flat": 35,
+          "delta": 7680,
+          "best": {
+            "day": "2026-12-12",
+            "venue": "多摩川",
+            "race": 10,
+            "delta": 3360,
+            "removed": [
+              [
+                "trifecta",
+                "3-2-4",
+                0
+              ]
+            ],
+            "added": [
+              [
+                "exacta",
+                "2-4",
+                3360
+              ]
+            ]
+          },
+          "worst": {
+            "day": "2026-12-12",
+            "venue": "宮島",
+            "race": 2,
+            "delta": -870,
+            "removed": [
+              [
+                "quinella",
+                "1-3",
+                870
+              ]
+            ],
+            "added": [
+              [
+                "trifecta",
+                "1-2-3",
+                0
+              ]
+            ]
+          }
+        },
+        "variable": {
+          "removed": {
+            "quinella": [
+              19,
+              0
+            ],
+            "exacta": [
+              56,
+              22600
+            ],
+            "trifecta": [
+              272,
+              16420
+            ]
+          },
+          "added": {
+            "exacta": [
+              39,
+              5630
+            ],
+            "quinella": [
+              38,
+              1670
+            ],
+            "trifecta": [
+              10,
+              2120
+            ],
+            "place": [
+              2,
+              130
+            ]
+          },
+          "better": 186,
+          "worse": 4,
+          "flat": 44,
+          "delta": -3670,
+          "best": {
+            "day": "2026-12-12",
+            "venue": "多摩川",
+            "race": 10,
+            "delta": 3360,
+            "removed": [
+              [
+                "trifecta",
+                "3-2-4",
+                0
+              ]
+            ],
+            "added": [
+              [
+                "exacta",
+                "2-4",
+                3360
+              ]
+            ]
+          },
+          "worst": {
+            "day": "2026-12-11",
+            "venue": "津",
+            "race": 11,
+            "delta": -13050,
+            "removed": [
+              [
+                "exacta",
+                "5-4",
+                13150
+              ]
+            ],
+            "added": []
+          }
+        },
+        "screen": {
+          "removed": {
+            "quinella": [
+              208,
+              12610
+            ]
+          },
+          "added": {},
+          "better": 143,
+          "worse": 20,
+          "flat": 1,
+          "delta": 8190,
+          "best": {
+            "day": "2026-12-10",
+            "venue": "戸田",
+            "race": 8,
+            "delta": 300,
+            "removed": [
+              [
+                "quinella",
+                "3-4",
+                0
+              ],
+              [
+                "quinella",
+                "4-5",
+                0
+              ],
+              [
+                "quinella",
+                "4-6",
+                0
+              ]
+            ],
+            "added": []
+          },
+          "worst": {
+            "day": "2026-12-11",
+            "venue": "宮島",
+            "race": 6,
+            "delta": -4190,
+            "removed": [
+              [
+                "quinella",
+                "1-2",
+                0
+              ],
+              [
+                "quinella",
+                "2-3",
+                4490
+              ],
+              [
+                "quinella",
+                "3-5",
+                0
+              ]
+            ],
+            "added": []
+          }
+        }
+      },
+      "bands": {
+        "110〜125%未満": [
+          118,
+          4120
+        ],
+        "125〜150%未満": [
+          89,
+          8490
+        ],
+        "150%以上": [
+          1,
+          0
+        ]
+      },
+      "before": [
+        878,
+        92330
+      ],
+      "after": [
+        670,
+        79720
+      ]
+    },
+    "published": {
+      "races": 137,
+      "equal": {
+        "races": 8,
+        "days": 2,
+        "budget": 600,
+        "cap": 10,
+        "methods": {
+          "base": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "adaptive": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "head1": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "head2": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "top1": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "top2": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "diverse": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "variable": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          },
+          "limited": {
+            "roi": 0.0,
+            "net": -4800,
+            "capped": 0.0,
+            "stress": 0.0
+          }
+        }
+      },
+      "detailed": 0,
+      "changes": {
+        "diverse": {
+          "removed": {},
+          "added": {},
+          "better": 0,
+          "worse": 0,
+          "flat": 0,
+          "delta": 0,
+          "best": null,
+          "worst": null
+        },
+        "variable": {
+          "removed": {},
+          "added": {},
+          "better": 0,
+          "worse": 0,
+          "flat": 0,
+          "delta": 0,
+          "best": null,
+          "worst": null
+        },
+        "screen": {
+          "removed": {},
+          "added": {},
+          "better": 0,
+          "worse": 0,
+          "flat": 0,
+          "delta": 0,
+          "best": null,
+          "worst": null
+        }
+      },
+      "bands": {},
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    "quinella_cut": null
+  }
+}
