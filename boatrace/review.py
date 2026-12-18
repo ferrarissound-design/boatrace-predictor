@@ -17,14 +17,14 @@ def archive():
     return json.loads(Path(__file__).with_name("recovered.json").read_text())
 
 
-def interval(daily):
-    """日を単位に復元抽出。点数の異なる日も合計払戻÷合計点数で評価する。"""
+def interval(daily, decimals=1):
+    """日を単位に復元抽出し、合計値÷合計件数で区間を求める。"""
     if len(daily) < 5 or sum(n > 0 for n, _ in daily.values()) < 5:
         return None
     a = np.array(list(daily.values()), dtype=float)
     indices = np.random.default_rng(37).integers(len(a), size=(5000, len(a)))
     n, paid = a[indices].sum(axis=1).T
-    return np.percentile(paid[n > 0]/n[n > 0], [2.5, 97.5]).round(1).tolist()
+    return np.percentile(paid[n > 0]/n[n > 0], [2.5, 97.5]).round(decimals).tolist()
 
 
 def price_forecasts(audit_scores):
