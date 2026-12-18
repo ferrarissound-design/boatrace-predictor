@@ -4,12 +4,12 @@ from collections import defaultdict
 
 from .config import VENUES
 from .returns import return_picks
-from . import safety
+from . import calibration, safety
 
 METHODS = ("base", "calibrated", "adaptive")
 
 
-def forecast(sample, value, minutes):
+def forecast(sample, value, minutes, res=None, odds=None):
     from . import portfolios, review
 
     rates = sample.policy.rates
@@ -22,6 +22,7 @@ def forecast(sample, value, minutes):
     return dict(version=1, portfolios_v1={k: list(map(list, v)) for k, v in variants.items()},
                 quinella_v1=safety.screen(eligible, sample.policy.quinella_cut),
                 prices=review.price_forecasts(audit),
+                accuracy_v1=calibration.forecast(value, audit, sample.policy, res, odds),
                 choices={name: [[bt, x["combo"]] for bt, xs in selected.items() for x in xs]
                                    for name, selected in zip(METHODS, picks)},
                 probabilities=[[bt, c, p, round(scores[bt, c][0], 7), round(prob, 7)]

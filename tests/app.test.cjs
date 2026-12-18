@@ -446,3 +446,36 @@ test("確率誤差の記録不足と悪化の警告を区別する",()=>{
   assert.match(html,/&lt;場&gt;　0.0200 → 0.0400/);
   assert.match(html,/直近3日の回収率 50.0%/);
 });
+
+test("信頼度の参考成績は朝と直前を分け、保留中は表示しない",()=>{
+  const {accuracy}=JSON.parse(fs.readFileSync("docs/accuracy_20261218.json","utf8"));
+  const {run}=screen(null,{accuracy});
+  run("var race41={pred_pre:{confidence:'S'},pred_live:{confidence:'S'}}");
+  assert.match(run("reliabilityCard(race41,accuracy.confidence)"),/朝予想・単勝Sの過去成績　13R/);
+  run("race41.live=true");
+  const live=run("reliabilityCard(race41,accuracy.confidence)");
+  assert.match(live,/直前予想・単勝Sの過去成績　75R/);
+  assert.match(live,/76.0%/);
+  assert.match(live,/95%信頼区間/);
+  assert.equal(run("race41.hold=true;reliabilityCard(race41,accuracy.confidence)"),"");
+});
+
+test("補正比較の期間と公開版の成績を分けて表示する",()=>{
+  const {accuracy}=JSON.parse(fs.readFileSync("docs/accuracy_20261218.json","utf8"));
+  const windows=[3,7,30].map(n=>({dataset:{window:String(n)}}));
+  const {run}=screen(null,{accuracy,windows});
+  assert.equal(run("accuracyCard(null)"),"");
+  const html=run("accuracyCard(accuracy)");
+  assert.match(html,/0.072080 → 0.072054/);
+  assert.match(html,/3連単はどの着順で外れたか/);
+  assert.match(html,/上位3件除外/);
+  assert.match(html,/改善は未確認/);
+  assert.match(html,/市場支持率との比較は導入後/);
+  assert.doesNotMatch(html,/NaN|Infinity|undefined/);
+  run('changeAccuracyPeriod({target:{value:"7",closest:()=>({querySelectorAll:()=>windows})}})');
+  assert.deepEqual(windows.map(w=>w.hidden),[true,false,true]);
+  run("accuracy.published[30].orders={current:[1,0,0,0,6,0]}");
+  const fresh=run("accuracyCard(accuracy)");
+  assert.match(fresh,/締切前の公開版/);
+  assert.match(fresh,/再計算も確認する/);
+});

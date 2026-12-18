@@ -6,7 +6,7 @@ from math import log
 
 import numpy as np
 
-from . import portfolios, review, safety
+from . import accuracy, calibration, portfolios, review, safety
 from .returns import bucket, return_picks
 
 CUTS = (1.10, 1.25, 1.50, 2.00)
@@ -72,12 +72,14 @@ class Feedback:
     """過去の各日に、その日より前の情報で予測できた候補だけで学ぶ。"""
     def __init__(self):
         self.closing = Closing()
+        self.training = calibration.Training()
         self.loss = defaultdict(Counter)
         self.cuts = defaultdict(Results)
         self.groups = defaultdict(Results)
 
     def merge(self, other):
         self.closing.merge(other.closing)
+        self.training.merge(other.training)
         for bt, loss in other.loss.items():
             self.loss[bt].update(loss)
         for k, value in other.cuts.items():
@@ -104,6 +106,8 @@ class Feedback:
 class Policy:
     def __init__(self, sample, feedback):
         self.coef = feedback.closing.fit()
+        self.correction = feedback.training.fit()
+        self.enabled = feedback.training.enabled()
         self.sample = sample
         self.rates = sample.rates()
         self.settings = {bt: feedback.settings(bt) for bt in sorted({k[0] for k in self.rates})}
@@ -168,6 +172,7 @@ def record_errors(errors, p, prob, base, odds, hit, yen):
 class Replay:
     def __init__(self):
         self.past = {}
+        self.accuracy = {}
         self.diagnostics = review.Diagnostics()
         self.portfolios = portfolios.Comparison()
         self.errors = Counter()
@@ -198,6 +203,7 @@ class Replay:
             excluded = set()
             for bt, items in race["vp"].items():
                 for c, raw_p, raw_o, _, yen, hit in items:
+                    daily.training.learn(bt, raw_p, raw_o, yen, hit)
                     if hit and raw_o > 0:
                         daily.closing.learn(bt, raw_p, raw_o, minutes, yen)
                     amounts[bt, c] = yen
@@ -207,6 +213,7 @@ class Replay:
                     if (bt, c) not in audit:
                         continue
                     p, calibrated, prob, base, market, odds = audit[bt, c]
+                    daily.training.evaluate(bt, p, raw_o, hit, policy.correction)
                     loss = daily.loss[bt]
                     loss["cross"] += (hit-p)*(calibrated-p)
                     loss["square"] += (calibrated-p)**2
@@ -227,6 +234,12 @@ class Replay:
                 daily.groups[group].add(group_paid)
             if not score or not policy.rates:
                 continue
+            check = self.accuracy.setdefault(day, {})
+            trial = calibration.forecast(value, audit, policy)
+            accuracy.measure(check, trial, race["vp"])
+            tri = race["vp"].get("trifecta", [])
+            if tri and not any(y and not hit for *_, y, hit in tri):
+                accuracy.order_result(check, "value", [x[0] for x in tri], race.get("o"), sum(x[4] for x in tri))
             scores = {}
             calibrated = policy.sample.select(value, policy.rates, minutes, scores)
             for bt, items in race["vp"].items():

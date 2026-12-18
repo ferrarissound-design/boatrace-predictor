@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, venue
+from . import accuracy, audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -418,7 +418,7 @@ def refresh_live(T: dict, pred: Predictor):
             val["return_method"] = None
             val["return_picks"] = None
             minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
-            val["trial"] = monitor.forecast(sample, val["value_picks"], minutes) if getattr(sample, "policy", None) else None
+            val["trial"] = monitor.forecast(sample, val["value_picks"], minutes, res, od) if getattr(sample, "policy", None) else None
             if report and report.get("adaptive", {}).get("active"):
                 val["return_picks"], _, _ = sample.policy.select(val["value_picks"], minutes)
                 val["return_method"] = "adaptive-v2"
@@ -591,6 +591,8 @@ def _score_public(day, rec, release, pay, ref):
     if trial and trial.get("version") == 1 and version["value_picks"] is not None:
         vp = _value_results(version["value_picks"], pay, ref)
         rec["published_trial"] = monitor.score(trial, vp)
+        if trial.get("accuracy_v1"):
+            accuracy.published(day.setdefault("accuracy_v1", {}), trial["accuracy_v1"], vp, pay, ref)
         if trial.get("portfolios_v1"):
             choices = trial["portfolios_v1"]
             rec["portfolios_v1"] = portfolios.score_saved(choices, vp)
@@ -713,6 +715,8 @@ def settle_day(P: dict) -> bool:
             agg["hits"] += w1_hit
             agg["ret"] += w1_ret
         if pre:
+            if r.get("confidence_pre") and not r.get("hold"):
+                rec["confidence_pre"] = r["confidence_pre"]
             rec["pre"] = _add(day["pred_pre"], pre, pay[k], ref)
             outlook = r.get("scenario")
             if outlook and outlook["through"] < P["date"] and not ref and len(o) == 3:
@@ -914,6 +918,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
                 refresh_results(T)
             try:
                 report = refresh_live(T, pred)
+                T["reliability"] = (report or {}).get("accuracy", {}).get("confidence")
                 check(T)
             finally:
                 # 後続レースで例外が起きても、すでに更新した予想と履歴を一致させる。

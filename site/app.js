@@ -341,6 +341,7 @@ function renderRace(jcd, rno) {
       <tr><td></td><td colspan="5" class="reasons">${!r.hold && b.reasons.length ? "根拠: " + b.reasons.map((x) => esc(x.f)).join("・") : ""}</td></tr>`;
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
+  h += reliabilityCard(r, TODAY.reliability);
   h += uncertaintyCard(r) + venueCard(r) + oddsCard(r);
   h += scenarioCard(r);
   h += motorCard(boats);
@@ -588,6 +589,96 @@ async function renderStats() {
     $app.innerHTML = '<div class="empty" role="alert">成績を読み込めませんでした。<br><button id="retry">もう一度読み込む</button></div>';
     document.getElementById("retry").onclick = renderStats;
   }
+}
+
+function reliabilityCard(r, history) {
+  const grade = (r.live ? r.pred_live : r.pred_pre)?.confidence;
+  if (r.hold || !history || !GRADES.includes(grade)) return "";
+  const sample = history[r.live ? "live" : "pre"]?.[grade];
+  const label = `${r.live ? "直前" : "朝"}予想・単勝${grade}の過去成績`;
+  if (!sample?.n) return `<p class="sub">${label}は集計中です。</p>`;
+  const line = (name,[rate,lo,hi]) => `<div class="reliability-line">
+    <span>${name}</span><span class="reliability-track" aria-hidden="true">
+    <i style="left:${100*lo}%;width:${100*(hi-lo)}%"></i><b style="left:${100*rate}%"></b></span>
+    <strong>${pct(rate)}</strong><small>${pct(lo,0)}〜${pct(hi,0)}</small></div>`;
+  return `<section class="card reliability"><h3>${label}　${sample.n}R</h3>
+    ${line("単勝1番手",sample.win)}${line("3連単",sample.tri)}
+    <div class="sub">前日までの30日間で同ランクだったレースの的中率。帯は95%信頼区間、3連単は的中率重視の買い目で1点以上的中した割合です。${sample.n<30?"少数のため参考値です。":""}</div></section>`;
+}
+
+function accuracyTable(headers, rows) {
+  return `<div class="odds-scroll"><table><thead><tr>${headers.map((h,i)=>`<th class="${i?"num":""}">${h}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(row=>`<tr>${row.map((v,i)=>`<td class="${i?"num":""}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function orderTable(groups) {
+  const names = {value:"期待値重視", current:"現在", second:"2着補正", third:"3着補正", both:"両方"};
+  const rows = Object.entries(groups).map(([key,[a,b,c,h,n,y]])=>
+    [names[key],a,b,c,h,pct(h/(a+b+c+h)),reviewRate(n?y/n:null)]);
+  if (!rows.length) return "";
+  return `<details><summary>3連単はどの着順で外れたか</summary>
+    <p class="sub">1着から順に照合し、候補から正解が初めて消えた着順ごとにレース数を集計します。${groups.value?"再計算は当時の期待値重視の候補（最大6点）を使用。":"公開版は1着の分布を固定し、2連単・3連単の市場支持率を使った追加補正を各6点で比較。"}各100円換算。</p>
+    ${accuracyTable(["方式","1着","2着","3着","的中","的中率","回収率"],rows)}</details>`;
+}
+
+function accuracyPeriod(d) {
+  const orders = orderTable(d.orders);
+  const s = d.scores.all;
+  if (!s) return orders || '<p class="sub">比較できる確定結果がまだありません。</p>';
+  const methods = {raw:"補正なし", probability:"確率のみ", price:"倍率のみ", both:"両方"};
+  const scores = Object.entries(d.scores).map(([bt,t])=>[BET_NAMES[bt] || "全体",t.n,
+    ...[t.raw,t.prev,t.full,t.new].map(v=>v.toFixed(6))]);
+  const roi = Object.entries(d.methods).map(([key,t])=>[methods[key],t.points,money(t.net),
+    reviewRate(t.roi),reviewRate(t.stress),reviewRate(t.without_day)]);
+  const bands = [["low","5%未満"],["mid","5〜20%未満"],["high","20%以上"]].filter(([k])=>d.bands[k]).map(([k,name])=>{
+    const [n,h,p,q]=d.bands[k];
+    return [name,n,pct(p,2),pct(q,2),pct(h,2)];
+  });
+  const gaps = (parts,label) => {
+    if (!Object.keys(parts).length) return "";
+    const rows = [["small","1.5倍未満"],["middle","1.5〜2倍未満"],["large","2倍以上"]].filter(([k])=>parts[k]).map(([k,name])=>{
+      const [n,h,p,q,ref,y] = parts[k];
+      return [name,n,pct(ref),pct(p),pct(q),pct(h),reviewRate(y)];
+    });
+    return accuracyTable(["比率","点数",label,"元","試験","的中率","回収率"],rows);
+  };
+  return `<div class="sub">${d.days}日・${d.races.toLocaleString()}レース・共通候補${s.n.toLocaleString()}件</div>
+    <div class="error-pair"><div>確率の平均二乗誤差<b>${s.raw.toFixed(6)} → ${s.new.toFixed(6)}</b></div>
+    <div>的中時の倍率誤差<b>${s.hits ? s.mae.toFixed(2)+" → "+s.adjusted.toFixed(2)+"倍" : "的中なし"}</b></div></div>
+    <div class="sub">元の予測 → 試験補正。小さいほど正確です。倍率誤差は的中${s.hits}件の平均絶対誤差です。</div>
+    <div class="sub">確率誤差の差（試験−元）の95%区間　${d.delta_interval ? d.delta_interval.map(n=>n.toFixed(6)).join("〜") : "5日未満のため未集計"}${d.delta_interval && d.delta_interval[0]<=0 && d.delta_interval[1]>=0 ? "。改善は未確認です。" : ""}</div>
+    <details><summary>確率と倍率を別々に補正した収支</summary>
+    ${accuracyTable(["補正","点数","収支","回収率","上位3件除外","1日除外"],roi)}
+    <p class="sub">各方式とも同じ候補から期待値110%以上を上位3点まで、各100円換算。上位3件除外は購入額を固定して最大の払戻3件を差し引いた回収率。1日除外は購入日を1日ずつ外したときの最低回収率です。</p></details>
+    <details><summary>確率の誤差と実際の的中率</summary>
+    ${accuracyTable(["券種","件数","補正前","券種別","一律","試験"],scores)}
+    <p class="sub">平均二乗誤差を比較。一律は学習できた券種すべてに補正を適用。試験は前日までの比較で誤差が減った券種に絞り、${s.changed}件の確率が変わりました。</p>
+    ${accuracyTable(["予測帯","件数","補正前","試験","的中率"],bands)}</details>
+    <details><summary>市場オッズと予測確率の差</summary>
+    <p class="sub">複勝を除く共通候補を、予測確率が損益分岐点（取得倍率の逆数）の何倍かで分類。「元」が実際の的中率より高い区分では、元の予測が的中率を過大評価しています。</p>
+    ${gaps(d.breakeven,"分岐点")}
+    <p class="sub">市場支持率は全組の倍率がそろった券種で逆数の合計が1になるように補正した推定値です。</p>
+    ${gaps(d.market,"市場") || '<div class="sub">市場支持率との比較は導入後の公開記録から集計します。</div>'}</details>
+    ${orders}`;
+}
+
+function accuracyCard(data) {
+  if (!data) return "";
+  const hasData = s=>s?.[30]?.races || Object.keys(s?.[30]?.orders || {}).length;
+  if (!hasData(data.replay) && !hasData(data.published)) return "";
+  const block = (title,source)=>`<section class="accuracy-window"><label>${title}
+    <select aria-label="${title}の期間">${[30,7,3].map(n=>`<option value="${n}">直近${n}日</option>`).join("")}</select></label>
+    ${[30,7,3].map(n=>`<div data-window="${n}" ${n===30?"":"hidden"}>${accuracyPeriod(source[n])}</div>`).join("")}</section>`;
+  return `<div class="card accuracy"><h3>確率と払戻倍率の補正を検証</h3>
+    <div class="sub">比較用の試験補正は公開する買い目には未反映です。今回の確率補正の対象　${data.enabled.map(k=>BET_NAMES[k]).join("・") || "なし"}</div>
+    ${hasData(data.published) ? block("締切前の公開版",data.published) : '<p class="sub">公開版の結果は記録開始後に反映されます。</p>'}
+    ${!hasData(data.replay) ? "" : hasData(data.published) ? `<details><summary>再計算も確認する</summary>${block("過去の候補で再計算",data.replay)}</details>` : block("過去の候補で再計算",data.replay)}</div>`;
+}
+
+function changeAccuracyPeriod(event) {
+  const panel = event.target.closest(".accuracy-window");
+  if (!panel) return;
+  panel.querySelectorAll("[data-window]").forEach(el=>{ el.hidden = el.dataset.window !== event.target.value; });
 }
 
 function uncertaintyCard(r) {
@@ -902,6 +993,7 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += deliveryCard(all, delivery);
+  h += accuracyCard(report?.accuracy);
   h += portfolioCard(report?.portfolios, report?.study);
   h += timingCard(report);
   h += priceCard(report?.timing?.errors);
@@ -999,6 +1091,7 @@ function comparePlans(event) {
 }
 window.addEventListener("hashchange", route);
 $app.addEventListener("change", comparePlans);
+$app.addEventListener("change", changeAccuracyPeriod);
 $app.addEventListener("click", (e) => {
   const b = e.target.closest && e.target.closest("[data-mode]");
   if (b) setMode(b.dataset.mode);
