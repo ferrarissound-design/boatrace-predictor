@@ -894,6 +894,53 @@ function priceCard(errors) {
     ${render("全券種",errors.all)}${KEYS.filter(k=>errors[k]).map(k=>render(BET_NAMES[k],errors[k])).join("")}</div>`;
 }
 
+function executionCard(data) {
+  if (!data?.groups?.final) return "";
+  const g = data.groups, d = data.drops;
+  const label = k=>k==="0" ? "最終" : k+"分前";
+  const stats = pairs=>accuracyTable(["区分","R","点数","収支","回収率"],pairs.filter(([,s])=>s).map(([name,s])=>
+    [name,s.races,s.points,money(s.net),reviewRate(s.roi)]));
+  const dayRows = data.days.map(({date,full,other})=>{
+    const rate = ([r,n,y])=>r+"R・"+reviewRate(n ? y/n : null);
+    return [date.slice(5),rate(full),rate(other)];
+  });
+  const prices = [["20%以上低下",d.drop],["その他",d.other]].map(([name,[n,y,h,early,last]])=>
+    [name,n,reviewRate(n?y/n:null),h,h?money(last-early):"－",h?money(y-early):"－"]);
+  const skipped = g.skipped;
+  const timed = ["5","3","1","0"].map(k=>{
+    const t=data.scores[k];
+    return [label(k),t.days,t.points,reviewRate(t.roi),reviewRate(t.worst)];
+  });
+  return `<div class="card accuracy execution"><h3>公開と更新のタイミング</h3>
+    <p class="sub">回収率重視の最終公開版。直近30日内の${data.days.length}日間、1点100円換算。4時点は締切5分前・3分前・1分前・最終です。</p>
+    ${stats([["4時点あり",g.full],["一部なし",g.other],["全体",g.final]])}
+    <p class="sub">レースの構成が異なるため、この差だけで公開を早める効果は判断できません。</p>
+    ${data.detail_dates?.length ? `<div class="sub">初回公開・買い目変更・急落の詳細記録は${esc(data.detail_dates[0])}〜${esc(data.detail_dates.at(-1))}の${data.detail_dates.length}日分です。</div>` : ""}
+    <details><summary>日別の差と初回公開の時刻</summary>
+    ${accuracyTable(["日付","4時点あり","一部なし"],dayRows)}
+    ${g.first_early || g.first_delivery || g.first_acquisition || g.first_unknown ?
+      `<p class="sub">公開時刻を追えたレースの初回公開で分類。5分前に間に合わなかった場合、最初に公開したオッズの取得時刻で区別します。</p>
+       ${stats([["5分前まで",g.first_early],["取得が後",g.first_acquisition],["公開だけ後",g.first_delivery],["時刻不明",g.first_unknown]])}` : ""}
+    </details>
+    <details><summary>5分前からの買い目変更とオッズ急落</summary>
+    <p class="sub">詳細記録がある4時点共通の${(g.updates_changed?.races||0)+(g.updates_same?.races||0)}R中、オッズ再取得は${data.counts.refreshed||0}R。買い目が変わったレースで変更前後を比較します。</p>
+    ${stats([["変更前",g.changed_before],["変更後",g.updates_changed],["変更なし",g.updates_same]])}
+    <p class="sub">5分前の買い目を最終公開版の取得倍率まで追跡。複勝・返還・特払いを除き、比較できなかった${data.counts.unknown||0}点は集計外です。</p>
+    ${accuracyTable(["倍率変化","点数","回収率","的中","最終との差","確定との差"],prices)}
+    <p class="sub">差額は的中分のみ。5分前の想定払戻を基準に、最終取得倍率での想定額と実際の払戻額の差をそれぞれ表示します。取得時の倍率で払戻は確定しません。</p></details>
+    <details><summary>見送りの仮想収支${skipped?"　"+money(skipped.net):""}</summary>
+    <p class="sub">最終公開版で回収率重視が0点のとき、同じ版の期待値重視の候補を全点選んだ場合の収支です。未取得と保留は含みません。</p>
+    ${skipped ? stats([["見送り",skipped]]) : '<p class="sub">比較対象なし</p>'}
+    <p class="sub">両方とも0点　${g.empty?.races||0}R</p></details>
+    <details><summary>更新時刻の検証　${data.ready?label(data.selected)+"を試験中":"記録を蓄積中"}</summary>
+    <p class="sub">前日までの共通レースで、購入日を1日ずつ外した最低回収率が最も高い時点を試します。全時点で5日・100点に届くまでは最終版を使用。公開中の買い目は変わりません。</p>
+    ${accuracyTable(["時点","購入日数","点数","回収率","1日除外"],timed)}
+    <h4>新しいレースでの検証</h4>
+    <p class="sub">${esc(data.cutoff)}より後、4時点で同じルールを締切前に記録できたレースだけで比較します。</p>
+    ${g.holdout_choice ? stats([["事前選択",g.holdout_choice],["最終",g.holdout_final],["5分前",g.holdout_five]]) : '<p class="sub">新しい結果を待っています。</p>'}
+    </details></div>`;
+}
+
 function timingCard(report) {
   const timing = report?.timing;
   if (!timing) return "";
@@ -993,6 +1040,7 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += deliveryCard(all, delivery);
+  h += executionCard(report?.execution);
   h += accuracyCard(report?.accuracy);
   h += portfolioCard(report?.portfolios, report?.study);
   h += timingCard(report);

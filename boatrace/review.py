@@ -92,11 +92,15 @@ class Timing:
     """各締切の指定分前までに公開済みだった最終版を保持。保留も上書きする。"""
     def __init__(self):
         self.snapshots = defaultdict(dict)
+        self.first = {}
 
     def observe(self, key, date, stamp, r):
         deadline = audit.deadline(date, r["deadline"])
         if stamp >= deadline:
             return
+        if (not r.get("hold") and isinstance(r.get("return_picks"), dict)
+                and (key not in self.first or stamp < self.first[key][0])):
+            self.first[key] = stamp, r
         for minutes in MINUTES:
             if stamp > deadline - dt.timedelta(minutes=minutes):
                 continue

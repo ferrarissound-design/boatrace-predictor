@@ -479,3 +479,23 @@ test("補正比較の期間と公開版の成績を分けて表示する",()=>{
   assert.match(fresh,/締切前の公開版/);
   assert.match(fresh,/再計算も確認する/);
 });
+
+test("公開時刻の記録・買い目の更新・見送りを区別し、未評価の結果を埋めない",()=>{
+  const {execution}=JSON.parse(fs.readFileSync("docs/timing_20261218.json","utf8"));
+  const {run}=screen(null,{execution});
+  assert.equal(run("executionCard()"),"");
+  const html=run("executionCard(execution)");
+  assert.match(html,/4時点あり.*297.*140\.3%/);
+  assert.match(html,/一部なし.*254.*84\.5%/);
+  assert.match(html,/見送りの仮想収支　-9,920円/);
+  assert.match(html,/更新時刻の検証　1分前/);
+  assert.match(html,/20%以上低下.*52\.1%/);
+  assert.match(html,/新しい結果を待っています/);
+  assert.doesNotMatch(html,/NaN|undefined|Infinity/);
+  const fresh=run(`for (const k of ["choice","five","final"]) {
+    execution.groups["holdout_"+k]={races:1,points:2,net:-200,roi:0};
+  }
+  executionCard(execution)`);
+  assert.match(fresh,/事前選択.*-200円/);
+  assert.doesNotMatch(fresh,/新しい結果を待っています/);
+});

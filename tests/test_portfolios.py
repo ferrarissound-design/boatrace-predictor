@@ -107,6 +107,7 @@ def test_original_decisions_and_portfolio_replay():
 
     data = json.loads(json.dumps(report), parse_float=rounded)
     saved = json.loads(Path("docs/portfolios_20261215.json").read_text(), parse_float=rounded)
+    assert data.pop("execution")["groups"]["final"]["races"] == 236
     assert data.pop("accuracy")["replay"]["30"]["days"] == 5
     assert data.pop("study")["replay"]["races"] == 797
     assert data.pop("portfolios") == saved["portfolios"]

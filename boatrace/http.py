@@ -8,6 +8,8 @@
 接続を 403 にする一方、同じ User-Agent の curl は 200 を返すため（2026-12-05 確認）。
 """
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 import subprocess
 import time
 from pathlib import Path
@@ -15,7 +17,43 @@ from pathlib import Path
 from .config import REQUEST_INTERVAL, USER_AGENT
 
 _last = 0.0
+_retry_at = 0.0
 WAIT_403 = 10  # 秒。一時的な 403（前段の Akamai が返すことがある）の後に待つ時間
+
+
+_stop = ContextVar("request_stop", default=None)
+
+
+@contextmanager
+def time_budget(seconds):
+    """この処理全体で許す待ち時間。外側の制限を延ばさない。"""
+    end = time.monotonic()+seconds
+    current = _stop.get()
+    token = _stop.set(end if current is None else min(end, current))
+    try:
+        yield
+    finally:
+        _stop.reset(token)
+
+
+def remaining():
+    end = _stop.get()
+    if end is None:
+        return 60.
+    seconds = end-time.monotonic()
+    if seconds < .1:
+        raise TimeoutError("公開までの取得時間を使い切りました")
+    return min(seconds, 60.)
+
+
+def pause(seconds):
+    global _retry_at
+    stop = _stop.get()
+    if stop is not None and time.monotonic()+seconds >= stop:
+        # 予算切れでも接続先への待機時間は次のリクエストに引き継ぐ。
+        _retry_at = max(_retry_at, time.monotonic()+seconds)
+        raise TimeoutError("公開までに再取得が間に合いません")
+    time.sleep(seconds)
 
 
 class Forbidden(RuntimeError):
@@ -28,7 +66,7 @@ class NotFound(Exception):
 
 def _curl(url: str) -> tuple[int, bytes]:
     p = subprocess.run(
-        ["curl", "-sS", "--compressed", "-A", USER_AGENT, "--max-time", "60",
+        ["curl", "-sS", "--compressed", "-A", USER_AGENT, "--max-time", f"{remaining():.3f}",
          "-w", "\n%{http_code}", url],
         capture_output=True,
     )
@@ -52,16 +90,17 @@ def get(url: str, cache_path: Path | None = None, retries: int = 3) -> bytes:
     retried_403 = False
     attempt = 0
     while attempt < retries:
-        wait = REQUEST_INTERVAL - (time.monotonic() - _last)
+        wait = max(_last+REQUEST_INTERVAL, _retry_at) - time.monotonic()
         if wait > 0:
-            time.sleep(wait)
+            pause(wait)
+        remaining()
         _last = time.monotonic()
         try:
             code, body = _curl(url)
         except ConnectionError as e:
             err = e
             attempt += 1
-            time.sleep(5 * attempt)
+            pause(5 * attempt)
             continue
         if code == 404:
             raise NotFound(url)
@@ -69,14 +108,14 @@ def get(url: str, cache_path: Path | None = None, retries: int = 3) -> bytes:
             # 一時的な拒否のことがあるので、待って1回だけ取り直す（2回目の 403 は失敗）
             retried_403 = True
             err = RuntimeError(f"HTTP 403 {url}")
-            time.sleep(WAIT_403)
+            pause(WAIT_403)
             continue
         if code == 403:
             raise Forbidden(f"HTTP 403 {url}")
         if code >= 500 or code == 429:
             err = RuntimeError(f"HTTP {code} {url}")
             attempt += 1
-            time.sleep(10 * attempt)
+            pause(10 * attempt)
             continue
         if code != 200:
             raise RuntimeError(f"HTTP {code} {url}")
