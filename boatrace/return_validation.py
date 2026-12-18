@@ -6,7 +6,7 @@ from collections import Counter
 from copy import copy
 from dataclasses import dataclass, field
 
-from . import accuracy, monitor, portfolios, review
+from . import accuracy, monitor, portfolios, review, timing_study
 from .adaptive import Replay
 from .returns import MIN_EV, MIN_HITS, bucket
 
@@ -110,6 +110,8 @@ def validate(history, date):
     observed = {}
     historical = review.archive()
     timings = {}
+    studies = {}
+    backfill = timing_study.archive()
     published = {}
     for path in sorted(history.glob("????-??.json")):
         if start.isoformat()[:7] <= path.stem <= date[:7]:
@@ -118,6 +120,10 @@ def validate(history, date):
                     key = dt.date.fromisoformat(day)
                     observed[key] = data.get("list", [])
                     if key >= end-window:
+                        if "timing_study_v1" in data:
+                            studies[day] = data["timing_study_v1"]
+                        elif day in backfill and backfill[day]["head"] == data.get("audit_head"):
+                            studies[day] = backfill[day]["study"]
                         if data.get("accuracy_v1"):
                             published[key] = data["accuracy_v1"]
                         archived = historical["days"].get(day)
@@ -173,6 +179,7 @@ def validate(history, date):
                               replay=accuracy.windows(replay.accuracy, end),
                               published=accuracy.windows(published, end),
                               confidence=accuracy.confidence(observed, end))
+    report["execution"] = timing_study.report(timings, observed, studies, end)
     monitor.guard(observed, end, report)
     return sample, report
 

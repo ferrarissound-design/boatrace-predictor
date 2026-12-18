@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import accuracy, audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, venue
+from . import accuracy, audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -281,9 +281,9 @@ def earlier_podium(venue, rno):
 def refresh_live(T: dict, pred: Predictor):
     # 締切が近い順に処理する（場コード順だと、前の場の取得中に後ろの場が締切をまたぎうる）
     targets = sorted(
-        ((deadline_of(T["date"], r["deadline"]), v["jcd"], r["rno"], v, r)
+        ((deadline_of(T["date"], r["deadline"]), bool(r.get("odds_at")), v["jcd"], r["rno"], v, r)
          for v in T["venues"] for r in v["races"]),
-        key=lambda x: x[:3],
+        key=lambda x: x[:4],
     )
     try:
         rates = returns.factors(DATA / "history", T["date"])
@@ -303,7 +303,7 @@ def refresh_live(T: dict, pred: Predictor):
     attempts = 0
     denied = 0
     publish_by = None
-    for dl, _, _, v, r in targets:
+    for dl, _, _, _, v, r in targets:
         # 次の場の展示・オッズを待つ間に、取得済みの直前予想の公開が遅れるのを防ぐ。
         if publish_by and clock() >= publish_by:
             break
@@ -312,7 +312,10 @@ def refresh_live(T: dict, pred: Predictor):
         if rush:
             if attempts >= 4 or dl - clock() > dt.timedelta(minutes=12):
                 continue
-            if r.get("live_at") and clock() - dt.datetime.fromisoformat(r["live_at"]) < dt.timedelta(minutes=4):
+            # 展示だけ成功しオッズが欠けた場合は、追加回の4レース枠内で早めに再試行する。
+            complete = r.get("odds_at") and r.get("live_at") and r["odds_at"] >= r["live_at"]
+            recent = dt.timedelta(seconds=240 if complete else 150)
+            if r.get("live_at") and clock() - dt.datetime.fromisoformat(r["live_at"]) < recent:
                 continue
             attempts += 1
         if denied >= 2:
@@ -407,7 +410,10 @@ def refresh_live(T: dict, pred: Predictor):
         if publish_by and clock() >= publish_by:
             val, od = None, None
         else:
-            val, od = live_value(T, v, r, res, pred, dl)
+            # 3ページと再試行を含む待ち時間を制限し、先に取得できた予想の公開を優先。
+            stop = min(dl, publish_by) if publish_by else dl
+            with http.time_budget(min(45., (stop-clock()).total_seconds())):
+                val, od = live_value(T, v, r, res, pred, dl)
         publish_by = publish_by or dl - dt.timedelta(seconds=55)
         if od is not None:
             publish_by = min(publish_by, dl - dt.timedelta(seconds=90))
@@ -419,6 +425,8 @@ def refresh_live(T: dict, pred: Predictor):
             val["return_picks"] = None
             minutes = round((dl - dt.datetime.fromisoformat(val["odds_at"])).total_seconds() / 60, 1)
             val["trial"] = monitor.forecast(sample, val["value_picks"], minutes, res, od) if getattr(sample, "policy", None) else None
+            if val["trial"] and (report or {}).get("execution"):
+                val["trial"]["timing_v1"] = report["execution"]["selected"]
             if report and report.get("adaptive", {}).get("active"):
                 val["return_picks"], _, _ = sample.policy.select(val["value_picks"], minutes)
                 val["return_method"] = "adaptive-v2"
@@ -679,6 +687,8 @@ def settle_day(P: dict) -> bool:
                    o="-".join(str(o[i]) for i in (1, 2, 3)) if len(o) == 3 else None)
         if k in releases:
             _score_public(day, rec, releases[k], pay[k], ref)
+            timing_study.observe(day.setdefault("timing_study_v1", {}), P["date"], timing, rec,
+                                 r.get("odds_history", []), pay[k], ref)
         grade = r.get("confidence_live") if lv else r.get("confidence_pre")
         if grade in day["confidence"] and not r.get("hold"):
             _add(day["confidence"][grade], lv or pre, pay[k], ref)

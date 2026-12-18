@@ -100,16 +100,37 @@ def _load_today() -> dict | None:
         return None
 
 
+def missing_quotes(day, today):
+    """未取得の締切を抽出。予想保留中・終了済みは前倒しの理由にしない。"""
+    if not _races_of(day, today):
+        return set()
+    missing = [r for venue in today.get("venues", []) for r in venue.get("races", [])
+               if not r.get("odds_at") and not r.get("hold") and r.get("result") is None]
+    filtered = dict(today, venues=[dict(races=missing)])
+    return {dl for dl, _ in _races_of(day, filtered)}
+
+
 def dispatch(now, today, seconds):
     """近い締切に公開が間に合うよう前倒し。追加回かどうかは元の時刻で判定する。"""
     now = now.astimezone(JST)
     for day in (now.date(), now.date() + dt.timedelta(days=1)):
         races = _races_of(day, today)
+        missing = missing_quotes(day, today) if seconds else set()
         for slot in schedule_slots(day, today):
             if slot < now + MARGIN:
                 continue
             when = slot
             if races and not today.get("update_failed"):
+                # 新しい枠は増やさず、追加回だけ最大150秒前倒し。展示前の空振りを避ける。
+                if slot.minute in RUSH and seconds:
+                    advance = dt.timedelta(seconds=150)
+                    last = today.get("attempted_at")
+                    if last and slot-advance <= dt.datetime.fromisoformat(last) <= now:
+                        continue
+                    for dl in missing:
+                        target = dl - dt.timedelta(seconds=seconds+300)
+                        if max(now+MARGIN, slot-advance) <= target < slot:
+                            when = min(when, target)
                 for dl, done in races:
                     if not done and dl >= slot:
                         when = min(when, dl - dt.timedelta(seconds=seconds))
