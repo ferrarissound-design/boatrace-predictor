@@ -145,3 +145,16 @@ def winning_payout(bet_type: str, combo: str, pay: dict) -> int:
         if a == b:
             return int(x["yen"])
     return 0
+
+
+def shortlist_three(items):
+    """3連単6点から3点を選ぶ。表示順は従来のモデル確率順を維持する。"""
+    if len(items) != 6 or len({x["combo"] for x in items}) != 6:
+        return []
+    for x in items:
+        p, odds = x.get("p"), x.get("odds")
+        if not (p and 0 < p <= 1 and odds and np.isfinite(odds) and odds >= 1):
+            return []
+    # 確率の重み25%、オッズの逆数の重み75%。順位付け専用。
+    best = sorted(items, key=lambda x: x["p"] ** 0.25 / x["odds"] ** 0.75, reverse=True)[:3]
+    return [x["combo"] for x in items if x in best]

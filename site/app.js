@@ -172,6 +172,16 @@ function renderHome() {
 }
 
 // 一覧の1行に出す予想（的中重視）: 3連単で一番確率が高い組。1着予測70%以上は「堅実」
+function threePickCard(r) {
+  const selected = r.pred_live?.shortlist;
+  if (!r.live || selected?.length !== 3 || MODE !== "hit") return "";
+  const order = r.result?.order;
+  const mark = order ? (selected.includes(order) ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "";
+  return `<div class="card" style="margin-top:8px"><h3>3連単を3点に絞る場合${mark}</h3>
+    <div style="display:flex;flex-wrap:wrap;gap:12px">${selected.map(c => `<span>${combo(c)}</span>`).join("")}</div>
+    <div class="sub">上の6点から予測確率と直前オッズで選んだ3点です。成績は従来の6点で集計します。</div></div>`;
+}
+
 function hitLabel(r) {
   const top = r.picks.trifecta[0];
   const steady = isSteady(r) ? '<span class="tag steady">堅実</span> ' : "";
@@ -383,6 +393,7 @@ function renderRace(jcd, rno) {
     ${(r.live ? r.pred_live : r.pred_pre)?.places_model
       ? `着順別モデル使用。2着・3着も先着艇の並びと${r.live ? "直前情報を含む" : ""}各艇の特徴量から計算します。`
       : "Harville方式で1着確率から計算。"}</div></div>`;
+  h += threePickCard(r);
   if (r.live) h += morningCard(r);
   $app.innerHTML = h;
 }

@@ -28,7 +28,7 @@ from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
 from .features import update_form_ema, update_st_ema
-from .model import settle, winning_payout
+from .model import settle, shortlist_three, winning_payout
 from .parse import parse_b, parse_k
 from .predict import Predictor, adjust_third
 
@@ -463,6 +463,7 @@ def refresh_live(T: dict, pred: Predictor):
                                 places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
                                 third_adjustment=res.get("third_adjustment"),
+                                shortlist=shortlist_three(res["picks"]["trifecta"]) if od is not None else [],
                                 exhibition=used, weather=info["weather"], **val),
                  **val)
     return report
