@@ -171,20 +171,88 @@ function renderHome() {
   $app.innerHTML = h;
 }
 
-// 一覧の1行に出す予想（的中重視）: 3連単で一番確率が高い組。1着予測70%以上は「堅実」
+const triMethods = {prob:"予測確率順", blend:"確率とオッズを併用", market:"6点内の人気順"};
+const triRisk = {low:"低", mid:"中", high:"高"};
+
+function triCard(r) {
+  if (MODE !== "hit" || r.hold || r.live_update_failed) return "";
+  const prediction = r.live ? r.pred_live : r.pred_pre;
+  const plan = prediction?.tri_v1;
+  const risk = plan || prediction?.tri_risk;
+  if (!risk) return "";
+  const names = {wide:"6点の合計確率が32%未満", open:"1着の最高確率が40%未満", split:"本命艇の確率差が15ポイント以上"};
+  const flags = risk.flags.map(f => names[f]).join("、");
+  if (!plan) return `<div class="card tri-plan">3連単の波乱リスク　${triRisk[risk.risk]}
+    <div class="sub">上位6点の合計確率 ${pct(risk.mass)}　${esc(flags)}<br>点数の自動判定には6点分の直前オッズが必要です。</div></div>`;
+  const reasons = {
+    risk:flags,
+    price:"的中しても購入額を下回る組があります",
+    thin:"3点・6点とも合計確率が選択基準に届きません",
+    focus:"選んだ3点の合計確率は" + pct(plan.mass-plan.extra),
+    expand:"3点を追加すると合計確率が" + (100*plan.extra).toFixed(1) + "ポイント上がります"
+  };
+  const source = {default:"標準方式",global:"全国の成績で変更",venue:"この場の成績で変更"};
+  const choices = plan.action === 6 ? plan.six : plan.action === 3 ? plan.options[plan.method] : [];
+  const order = r.result?.order;
+  const mark = order && choices.length ? (choices.includes(order) ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "";
+  return `<div class="card tri-plan">
+    <h3>3連単の自動判定　${plan.action ? plan.action+"点" : "見送り"}${mark} <span class="tag">検証中</span></h3>
+    <div class="tri-list">${choices.map(c => `<span>${combo(c)}</span>`).join("")}</div>
+    <span class="tag ${plan.risk === "high" ? "hold" : ""}">波乱リスク ${triRisk[plan.risk]}</span> ${esc(reasons[plan.reason])}
+    <details><summary>6点の合計確率 ${pct(plan.mass)} ・ 判定の根拠</summary>
+    <div class="sub">波乱は上位6点が外れるリスクです。高い場合は見送ります。6点の合計40%以上かつ追加分16%以上なら6点、条件を満たさず3点の合計が24%以上なら3点を検討します。取得時の最低オッズが点数を下回る案は除きます。<br>
+    3点の選び方は「${triMethods[plan.method]}」（${source[plan.scope]}）。過去90日の比較対象はこの場${plan.local_n}件、全国${plan.total_n}件。差が小さい時は標準方式を使います。<br>
+    下の候補と重複します。成績は別集計で、収益性は未確認です。</div></details></div>`;
+}
+
+function triStats(days) {
+  const data = days.flatMap(d => (d.list || []).map(r => r.tri_v1).filter(Boolean));
+  if (!data.length) return "";
+  const summary = (label, key, records=data) => {
+    let races=0, hits=0, points=0, yen=0;
+    for (const record of records) {
+      const [n,paid,hit] = record.scores[key];
+      if (!n) continue;
+      races++; points+=n; yen+=paid; hits+=hit;
+    }
+    return [label,races,hits,races?pct(hits/races):"－",points,points?reviewRate(yen/points):"－",money(yen-100*points)];
+  };
+  const headers = ["方式","対象R","的中","的中率","点数","回収率","収支"];
+  const bought = data.filter(x => x.scores.auto[0]);
+  const auto3 = bought.filter(x => x.scores.auto[0] === 3).length;
+  const byRisk = Object.entries(triRisk).map(([key,label]) => {
+    const group = data.filter(x=>x.regular && x.risk===key);
+    const missed = group.filter(x=>!x.scores.six[2]).length;
+    return [label,group.length,missed,group.length?pct(missed/group.length):"－"];
+  });
+  return `<div class="card"><h3>3連単の点数別成績・締切前の公開版</h3>
+    <div class="sub">${data.length}R中、自動判定は3点 ${auto3}R、6点 ${bought.length-auto3}R、見送り ${data.length-bought.length}R。各100円。的中率の分母から見送りを除きます。</div>
+    ${accuracyTable(headers,[summary("選抜3点","selected"),summary("上位6点","six"),summary("自動（検証中）","auto")])}
+    <details><summary>同じレースで比較・波乱判定の結果</summary>
+    <p class="sub">自動判定で見送らなかったレースだけで比較</p>
+    ${accuracyTable(headers,[summary("選抜3点","selected",bought),summary("上位6点","six",bought),summary("自動","auto",bought)])}
+    <p class="sub">3点の選び方を全対象で比較。場別の方式を採用したのは${data.filter(x=>x.scope==="venue").length}Rです。</p>
+    ${accuracyTable(headers,Object.entries(triMethods).map(([key,label])=>summary(label,key)))}
+    <p class="sub">波乱リスク別に上位6点が外れた割合を確認します。返還・同着・特払いなどを除きます。</p>
+    ${accuracyTable(["リスク","対象R","不的中","不的中率"],byRisk)}
+    <div class="sub">直前オッズが6点そろい、締切前に公開が確認できた最終版のみ集計。通常の成績に加算しません。</div></details></div>`;
+}
+
+
 function threePickCard(r) {
   const selected = r.pred_live?.shortlist;
-  if (!r.live || selected?.length !== 3 || MODE !== "hit") return "";
+  if (!r.live || r.hold || r.live_update_failed || selected?.length !== 3 || MODE !== "hit") return "";
   const order = r.result?.order;
   const mark = order ? (selected.includes(order) ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "";
   return `<div class="card" style="margin-top:8px"><h3>3連単を3点に絞る場合${mark}</h3>
     <div style="display:flex;flex-wrap:wrap;gap:12px">${selected.map(c => `<span>${combo(c)}</span>`).join("")}</div>
-    <div class="sub">上の6点から予測確率と直前オッズで選んだ3点です。成績は従来の6点で集計します。</div></div>`;
+    <div class="sub">選択方法は「${r.pred_live.tri_v1 ? triMethods[r.pred_live.tri_v1.method] : "確率とオッズを併用"}」です。${r.pred_live.tri_v1 ? "自動判定とは別に集計します。" : "通常成績は6点で集計します。"}</div></div>`;
 }
 
 function hitLabel(r) {
   const top = r.picks.trifecta[0];
-  const steady = isSteady(r) ? '<span class="tag steady">堅実</span> ' : "";
+  const prediction = r.live ? r.pred_live : r.pred_pre;
+  const steady = (prediction?.tri_v1 || prediction?.tri_risk)?.risk === "high" ? '<span class="tag hold">3連単 波乱注意</span> ' : isSteady(r) ? '<span class="tag steady">堅実</span> ' : "";
   if (!top) return steady + "3連単なし";
   return `${steady}${r.live ? '<span class="tag live">直前</span> ' : ""}最有力 ${combo(top.combo)} <span class="sub">${pct(top.p)}</span>`;
 }
@@ -356,6 +424,7 @@ function renderRace(jcd, rno) {
   h += scenarioCard(r);
   h += motorCard(boats);
   h += modeSwitch();
+  h += triCard(r);
   const list = (bt, items) => {
     const comp = items.length > 1 && items.every((x) => x.odds > 0)
       ? 1 / items.reduce((s, x) => s + 1 / x.odds, 0) : null;
@@ -1050,6 +1119,7 @@ function statsHTML(months, report, delivery) {
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
+  h += triStats(all);
   h += deliveryCard(all, delivery);
   h += executionCard(report?.execution);
   h += accuracyCard(report?.accuracy);

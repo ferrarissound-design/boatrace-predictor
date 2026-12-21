@@ -26,10 +26,14 @@ def digest(record):
 
 
 def projection(r):
-    return {k: r.get(k) for k in (
+    fields = {k: r.get(k) for k in (
         "jcd", "rno", "deadline", "hold", "pre_at", "live_at", "odds_at", "pre", "live",
         "pre_p", "live_p", "value_picks", "return_picks", "return_method", "model", "live_model",
         "confidence_pre", "confidence_live", "uncertainty", "trial")}
+    # 既存記録にはキー自体がない。空欄の追加で旧形式の照合を壊さない。
+    if r.get("tri_v1"):
+        fields["tri_v1"] = r["tri_v1"]
+    return fields
 
 
 def deadline(date, time):

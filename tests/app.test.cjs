@@ -508,3 +508,34 @@ test("3連単3点は的中重視の直前だけに表示し、6点とは別に�
   assert.equal(run('threePickCard({live:true})'), "");
   assert.equal(run('MODE="value";threePickCard(race3)'), "");
 });
+
+test("3連単の自動判定とリスクは的中重視だけに表示",()=>{
+  const {run}=screen();
+  run(`MODE="hit"; var p3={risk:"high",reason:"risk",flags:["wide"],action:0,mass:.2,extra:.08,
+    scope:"default",method:"blend",local_n:0,total_n:0,options:{blend:["1-2-3","1-3-2","1-2-4"]}};
+    var raceTri={live:true,pred_live:{tri_v1:p3},result:{order:"1-2-3"}}`);
+  assert.match(run("triCard(raceTri)"), /見送り.*検証中/);
+  assert.match(run("triCard(raceTri)"), /32%未満/);
+  assert.doesNotMatch(run("triCard(raceTri)"), /不的中/);
+  assert.match(run('p3.action=3; p3.reason="focus"; triCard(raceTri)'), /3点.*的中/);
+  assert.equal(run('triCard({...raceTri,hold:true})'),"");
+  assert.equal(run('MODE="return";triCard(raceTri)'),"");
+});
+
+test("公開版の3点と6点は別集計し、見送りを的中率から除く",()=>{
+  const {run}=screen();
+  assert.equal(run("triStats([{list:[{}]}])"),"");
+  const html=run(`var sc3={prob:[3,0,0],blend:[3,600,1],market:[3,0,0],selected:[3,600,1],six:[6,600,1]};
+    triStats([{list:[[0,0,0],[3,600,1]].map(auto=>({tri_v1:{scores:{...sc3,auto},risk:"low",regular:true}}))}])`);
+  assert.match(html,/見送り 1R/);
+  assert.match(html,/自動（検証中）.*?100.0%.*?200.0%/);
+  assert.doesNotMatch(html,/NaN|undefined|Infinity/);
+});
+
+test("朝予想は波乱の兆候だけを表示し、オッズのない時は点数を出さない",()=>{
+  const {run}=screen();
+  const html=run('MODE="hit";triCard({live:false,pred_pre:{tri_risk:{risk:"high",mass:.29,flags:["wide"]}}})');
+  assert.match(html,/波乱リスク　高/);
+  assert.match(html,/29.0%/);
+  assert.doesNotMatch(html,/見送り|検証中/);
+});
