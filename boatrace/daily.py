@@ -23,12 +23,12 @@ import shutil
 import sys
 import traceback
 
-from . import accuracy, audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, venue
+from . import accuracy, audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
 from .features import update_form_ema, update_st_ema
-from .model import settle, shortlist_three, winning_payout
+from .model import settle, winning_payout
 from .parse import parse_b, parse_k
 from .predict import Predictor, adjust_third
 
@@ -194,6 +194,7 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
         res = pred.race(boats, r["jcd"], "pre", timing=(date, r["deadline"]))
         local = res.get("local")
         grade = signals.rank(res["p"], [local["p"]] if local else [])
+        uncertainty = audit.uncertainty(res["p"], [local["p"]] if local else [])
         for b in boats:
             b["avg_st"] = round(float(pred.st[b["toban"]]), 3) if b.get("toban") in pred.st else None
             b["p"] = res["p"][b["waku"] - 1]
@@ -211,7 +212,8 @@ def build_today(date: str, pred: Predictor, now: dt.datetime) -> tuple[dict | No
             value_picks=None, return_picks=None, odds_at=None, odds_updated=None,
             # 記録用：朝の予想と直前予想を別々に残す
             pred_pre=dict(at=iso(clock()), model=pred.morning.version if pred.morning else pred.version,
-                          uncertainty=audit.uncertainty(res["p"], [local["p"]] if local else []),
+                          uncertainty=uncertainty,
+                          tri_risk=trifecta.risk_level(res["picks"]["trifecta"], res["p"], uncertainty),
                           local=local, confidence=grade, scenario=res.get("scenario"), learning=res.get("learning"), motor_model=res.get("motor_model"),
                           places_model=res.get("places_model"), p=res["p"], picks=res["picks"]),
             pred_live=None, result=None))
@@ -296,6 +298,11 @@ def refresh_live(T: dict, pred: Predictor):
             sample, report = return_validation.validate(DATA / "history", T["date"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as exc:
             warnings.append(f"回収率重視の比較を中止し従来方式を使います: {exc}")
+    try:
+        tri_methods = trifecta.load(DATA / "history", T["date"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+        warnings.append(f"3連単の比較履歴を読み込めないため標準方式を使います: {exc}")
+        tri_methods = trifecta.strategies({}, T["date"])
     history = jload(DATA / "signals.json", signals.empty())
     if any(day >= T["date"] for day in history["days"]):
         history = signals.empty()
@@ -454,6 +461,8 @@ def refresh_live(T: dict, pred: Predictor):
             refs.append(pre["local"]["p"])
         wind = signals.wind_prediction(history, v["jcd"], info["weather"], res["p"])
         uncertainty = audit.uncertainty(res["p"], refs + ([wind["p"]] if wind and wind.get("p") else []))
+        plan = (trifecta.forecast(res["picks"]["trifecta"], res["p"], uncertainty, tri_methods[v["jcd"]])
+                if od is not None else None)
         r.pop("live_update_failed", None)
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
@@ -463,7 +472,8 @@ def refresh_live(T: dict, pred: Predictor):
                                 places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
                                 third_adjustment=res.get("third_adjustment"),
-                                shortlist=shortlist_three(res["picks"]["trifecta"]) if od is not None else [],
+                                tri_risk=None if plan else trifecta.risk_level(res["picks"]["trifecta"], res["p"], uncertainty),
+                                tri_v1=plan, shortlist=plan["options"][plan["method"]] if plan else [],
                                 exhibition=used, weather=info["weather"], **val),
                  **val)
     return report
@@ -535,6 +545,7 @@ def compact(T: dict) -> dict:
                               pre_p=(r.get("pred_pre") or {}).get("p"), live_model=plv.get("model"),
                               uncertainty=(plv or r.get("pred_pre") or {}).get("uncertainty"),
                               trial=plv.get("trial"),
+                              tri_v1=None if r.get("live_update_failed") else plv.get("tri_v1"),
                               return_method=plv.get("return_method"),
                               return_picks=plv.get("return_picks") if vp is not None else None,
                               value_picks=vp,
@@ -596,6 +607,8 @@ def _score_public(day, rec, release, pay, ref):
                         ("return", _combos(version["return_picks"]))):
         if picks is not None:
             rec["published"][mode] = _add(out[mode], picks, pay, ref)
+    if version.get("tri_v1") and version.get("live") and version.get("odds_at"):
+        rec["tri_v1"] = trifecta.score(version["tri_v1"], pay, ref)
     trial = version.get("trial")
     if trial and trial.get("version") == 1 and version["value_picks"] is not None:
         vp = _value_results(version["value_picks"], pay, ref)

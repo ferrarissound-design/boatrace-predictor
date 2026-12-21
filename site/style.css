@@ -144,3 +144,9 @@ footer .src { font-size: 11px; margin-top: 6px; }
   .accuracy .odds-scroll :is(td,th) { padding:5px 2px; }
   .accuracy .odds-scroll td { font-size:12px; }
 }
+
+.tri-plan { border-left: 3px solid var(--accent); font-size: 14px; }
+.tri-plan details { margin-top: 8px; }
+.tri-plan summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.tri-list { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.tri-list:not(:empty) { margin-bottom: 8px; }
