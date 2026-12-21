@@ -275,6 +275,7 @@ def test_live_attaches_odds_to_hit_picks_and_settles_vp_details(env):
     r1 = races_of(env.today())[0]
     # 的中重視の買い目にもその時点のオッズが添えられる
     assert all("odds" in x for x in r1["picks"]["trifecta"])
+    assert len(r1["pred_live"]["shortlist"]) == 3
     # 翌日に移って照合すると、取得リードタイム（odds_min）と買い目ごとの詳細（vp）が残る
     env.b_text = None
     env.k_text = "K"
@@ -308,3 +309,16 @@ def test_third_odds_preserve_pairs_and_scratches():
     for bt in ("win", "place", "exacta", "quinella"):
         assert new["picks"][bt] == base["picks"][bt]
     assert new["picks"]["trifecta"] != base["picks"]["trifecta"]
+
+
+def test_shortlist_keeps_original_order_and_requires_all_odds():
+    from boatrace.model import shortlist_three
+    items = [dict(combo="1-" + tail, p=0.1 - i * 0.01, odds=o)
+             for i, (tail, o) in enumerate(zip(["2-3", "2-4", "2-5", "2-6", "3-2", "3-4"],
+                                              [50, 10, 7, 6, 60, 70]))]
+    assert shortlist_three(items) == ["1-2-4", "1-2-5", "1-2-6"]
+    assert items[0]["combo"] == "1-2-3"
+    assert not shortlist_three(items[:5])
+    for bad in (None, 0, float("nan")):
+        items[0]["odds"] = bad
+        assert not shortlist_three(items)

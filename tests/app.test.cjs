@@ -499,3 +499,12 @@ test("公開時刻の記録・買い目の更新・見送りを区別し、未�
   assert.match(fresh,/事前選択.*-200円/);
   assert.doesNotMatch(fresh,/新しい結果を待っています/);
 });
+
+test("3連単3点は的中重視の直前だけに表示し、6点とは別に判定する", () => {
+  const {run} = screen();
+  run('MODE="hit"; var race3={live:true,pred_live:{shortlist:["1-2-3","1-3-2","1-4-2"]},result:{order:"1-2-3"}}');
+  assert.match(run("threePickCard(race3)"), /class="hit"/);
+  assert.match(run('race3.result.order="3-2-1";threePickCard(race3)'), /class="miss"/);
+  assert.equal(run('threePickCard({live:true})'), "");
+  assert.equal(run('MODE="value";threePickCard(race3)'), "");
+});
