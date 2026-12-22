@@ -539,3 +539,19 @@ test("朝予想は波乱の兆候だけを表示し、オッズのない時は�
   assert.match(html,/29.0%/);
   assert.doesNotMatch(html,/見送り|検証中/);
 });
+
+test("6点を選抜分と追加分に分け、抑制案と現行の差を表示",()=>{
+  const {run}=screen();
+  const detail=run(`var sixT=["1-2-3","1-2-4","1-2-5","1-3-2","1-3-4","1-3-5"];
+    expansionDetail({action:6,method:"prob",options:{prob:sixT.slice(0,3)},six:sixT,
+      expansion:{days:5,n:60,yen:9000,limited:true},reduced:3},"1-3-4")`);
+  assert.match(detail,/追加分で的中/);
+  assert.match(detail,/50.0%/);
+  assert.match(detail,/比較用の抑制案は3点/);
+  const html=run(`var testScores={prob:[3,0,0],blend:[3,0,0],market:[3,0,0],selected:[3,0,0],six:[6,800,1],auto:[6,800,1]};
+    triStats([{list:[{tri_v1:{scores:testScores}},
+      {tri_v1:{scores:{...testScores,reduced:[3,0,0],extra:[3,800,1]}}}]}])`);
+  assert.match(html,/比較開始後の1R中、判定の違いは1R/);
+  assert.match(html,/収支差 -500円/);
+  assert.doesNotMatch(html,/NaN|undefined|Infinity/);
+});

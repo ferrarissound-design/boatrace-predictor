@@ -48,6 +48,9 @@ def summarize(days):
             scores = saved["scores"]
             totals["action_" + str(scores["auto"][0])] += 1
             compared = dict(scores)
+            if "reduced" in scores and scores["reduced"][0] != scores["auto"][0]:
+                totals["limited"] += 1
+                totals["limited_net"] += (scores["reduced"][1] - 100*scores["reduced"][0]) - (scores["auto"][1] - 600)
             if scores["auto"][0]:
                 for key in ("selected", "six"):
                     compared[key + "_paired"] = scores[key]
@@ -66,7 +69,8 @@ def report(days):
     stats = summarize(days)
     print(f"対象 {stats['races']}R、場別変更 {stats['venue']}R、全国変更 {stats['global']}R")
     print("自動判定", {n: stats[f"action_{n}"] for n in (0, 3, 6)})
-    for name in (*trifecta.METHODS, "selected", "six", "auto", "selected_paired", "six_paired"):
+    print(f"6点抑制 {stats['limited']}R、収支差 {stats['limited_net']:+,}円")
+    for name in (*trifecta.METHODS, "selected", "six", "extra", "auto", "reduced", "selected_paired", "six_paired"):
         n, hits, points, yen = (stats[name, k] for k in ("races", "hits", "points", "yen"))
         if n:
             print(f"{name} {hits}/{n} ({hits/n:.2%})  {yen:,}円 / {points*100:,}円 ({yen/points:.2f}%)")

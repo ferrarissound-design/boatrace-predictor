@@ -115,3 +115,48 @@ def test_failed_live_refresh_drops_plan_from_next_release(env):
     pending = daily.compact(failed)
     assert pending["races"][0]["tri_v1"] is None
     audit.verify(env.data/"audit", pending)
+
+
+def test_extra_history_is_prior_30_days_and_only_six_point_plans():
+    scores = {"six":[6,1100,1], "selected":[3,1100,1], "auto":[6,1100,1]}
+    rows = [(f"2026-12-0{i}", scores) for i in range(1,6) for _ in range(12)]
+    rows += [("2026-11-05", scores), (DATE, scores), ("2026-12-07", scores),
+             ("2026-12-01", dict(scores, auto=[3,1100,1]))]
+    assert trifecta.expansion_history(rows, DATE) == dict(n=60, days=5, yen=0, limited=True)
+    assert not trifecta.expansion_history(rows[1:], DATE)["limited"]
+    assert not trifecta.expansion_history([("2026-12-01",scores)] * 65, DATE)["limited"]
+    rows[0] = (rows[0][0], dict(scores, six=[6,18000,1], selected=[3,0,0]))
+    assert not trifecta.expansion_history(rows, DATE)["limited"]
+
+
+@pytest.mark.parametrize("ps,expected", [
+    ([.12,.10,.09,.07,.06,.05],3), ([.08,.08,.07,.07,.06,.06],0)
+])
+def test_expansion_comparison_is_separate_and_scored(ps, expected):
+    six = plan()["six"]
+    items = [dict(combo=c, p=p, odds=12.) for c,p in zip(six,ps)]
+    strategy = trifecta.strategies({}, DATE)[4]
+    strategy["expansion"] = dict(limited=True, n=60, days=5, yen=12000)
+    candidate = trifecta.forecast(items,[.5]+[.1]*5,{},strategy)
+    assert candidate["action"] == 6 and candidate["reduced"] == expected
+    pay = dict(trifecta=[dict(combo=six[-1], yen=840)])
+    scores = trifecta.score(candidate, pay, set())["scores"]
+    assert scores["extra"] == [3,840,1] and scores["auto"] == [6,840,1]
+    assert scores["reduced"] == [expected,0,0]
+    assert trifecta.score(candidate, {"trifecta_note":"特払 70"}, set())["scores"]["extra"] == [3,210,0]
+    assert trifecta.score(candidate, {}, {4})["scores"]["extra"] == [3,100,0]
+    del candidate["reduced"]
+    assert "reduced" not in trifecta.score(candidate, pay, set())["scores"]
+
+
+def test_backfill_morning_risk_only_for_open_races(env):
+    t = daily.run(at("07:00"))
+    races = t["venues"][0]["races"]
+    for race in races:
+        race["pred_pre"].pop("tri_risk")
+    before_fill = daily.compact(t)
+    daily.backfill_morning_risk(t, at("10:00"))
+    assert "tri_risk" not in races[0]["pred_pre"]
+    assert races[1]["pred_pre"]["tri_risk"]["risk"] in ("high","mid","low")
+    assert daily.compact(t) == before_fill
+    audit.verify(env.data/"audit", daily.compact(t))
