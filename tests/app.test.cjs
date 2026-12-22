@@ -575,3 +575,14 @@ test("1号艇以外が勝つ確率は6艇の時に通常予想から計算し、
   const stats=run("insideStats([{inside_check:{live:{n:2,base:{error:.5,correct:1},candidate:{error:.6,correct:1}}}}])");
   assert.match(stats,/直前・通常.*0.25000.*直前・専用.*0.30000/);
 });
+
+test("直前予想の公開率は速報と確定を分け、未記録の過去日を除いてレース数で集計する",()=>{
+  const {run}=screen();
+  const html=run(`liveCoverage([{}, {delivery:{coverage:{published:1,unconfirmed:0,missing:0,held:0}}},
+    {delivery:{coverage:{published:1,unconfirmed:2,missing:1,held:0}}}],
+    {date:"2026-12-22",coverage:{published:2,unconfirmed:0,missing:0,held:1}})`);
+  assert.match(html,/速報.*66.7%（2\/3R）/);
+  assert.match(html,/確定 2日間.*40.0%（2\/5R）/);
+  assert.match(html,/公開未確認 2R .*直前予想なし 1R .*保留 0R/);
+  assert.equal(run("liveCoverage([{}],null)"),"");
+});

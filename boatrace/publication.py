@@ -52,6 +52,26 @@ def stats(data, day):
                 last=successes[-1]["at"] if successes else None)
 
 
+def coverage(batch, releases, finished):
+    """結果のあるレースを、締切前の最終公開版と手元の直前予想で分類する。"""
+    counts = dict(published=0, unconfirmed=0, missing=0, held=0)
+    races = {(r["jcd"], r["rno"]): r for r in batch["races"] if r.get("deadline")}
+    for key, race in races.items():
+        if key not in finished:
+            continue
+        shown = releases[key][2] if key in releases else {}
+        if shown.get("live") and not shown.get("hold"):
+            counts["published"] += 1
+        elif shown.get("hold") or race.get("hold"):
+            counts["held"] += 1
+        elif (race.get("live") and race.get("live_at") and
+              dt.datetime.fromisoformat(race["live_at"]) < audit.deadline(batch["date"], race["deadline"])):
+            counts["unconfirmed"] += 1
+        else:
+            counts["missing"] += 1
+    return counts
+
+
 def lead(data, day):
     """直近20成功回の90パーセンタイルに、端末再取得と起動の余裕を加える。"""
     records = [r for offset in (1, 0)
