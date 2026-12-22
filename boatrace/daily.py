@@ -23,7 +23,7 @@ import shutil
 import sys
 import traceback
 
-from . import accuracy, audit, http, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue
+from . import accuracy, audit, http, inside, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -280,13 +280,44 @@ def earlier_podium(venue, rno):
     return ranks
 
 
-def refresh_live(T: dict, pred: Predictor):
-    # 締切が近い順に処理する（場コード順だと、前の場の取得中に後ろの場が締切をまたぎうる）
-    targets = sorted(
+def update_deadlines(date, venue, times, now):
+    """公式の改訂時刻を場全体に反映。結果済み・新旧とも締切済みは固定する。"""
+    changed = False
+    for race in venue["races"]:
+        new = times.get(race["rno"])
+        old = race["deadline"]
+        if not new or old == new or race.get("result"):
+            continue
+        if max(deadline_of(date, old), deadline_of(date, new)) <= now:
+            continue
+        race.setdefault("program_deadline", old)
+        race.update(deadline=new, deadline_updated=iso(now))
+        # 前倒しを後で知った場合、変更後の締切に間に合わなかった版を表示・集計しない。
+        cutoff = deadline_of(date, new)
+        last = race.get("pred_live") or {}
+        if any(last.get(k) and dt.datetime.fromisoformat(last[k]) >= cutoff for k in ("at", "odds_at")):
+            race.update(live=False, live_at=None, pred_live=None, weather=None,
+                        **{k: None for k in VALUE_KEYS})
+            race.pop("odds_history", None)
+            race.pop("drop_risk", None)
+            _show_pre(race)
+        changed = True
+    return changed
+
+
+def live_targets(T, visited):
+    """時刻変更後も締切順を守り、同じレースは1回の実行で1回まで。"""
+    return sorted(
         ((deadline_of(T["date"], r["deadline"]), bool(r.get("odds_at")), v["jcd"], r["rno"], v, r)
-         for v in T["venues"] for r in v["races"]),
-        key=lambda x: x[:4],
+         for v in T["venues"] for r in v["races"]
+         if not r.get("result") and (v["jcd"], r["rno"]) not in visited),
+        key=lambda x: x[:4], reverse=True,
     )
+
+
+def refresh_live(T: dict, pred: Predictor):
+    visited = set()
+    targets = live_targets(T, visited)
     try:
         rates = returns.factors(DATA / "history", T["date"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -310,7 +341,8 @@ def refresh_live(T: dict, pred: Predictor):
     attempts = 0
     denied = 0
     publish_by = None
-    for dl, _, _, _, v, r in targets:
+    while targets:
+        dl, _, _, _, v, r = targets.pop()
         # 次の場の展示・オッズを待つ間に、取得済みの直前予想の公開が遅れるのを防ぐ。
         if publish_by and clock() >= publish_by:
             break
@@ -328,6 +360,7 @@ def refresh_live(T: dict, pred: Predictor):
         if denied >= 2:
             r["live_update_failed"] = True
             continue
+        visited.add((v["jcd"], r["rno"]))
         try:
             info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
         except Exception as e:
@@ -339,9 +372,19 @@ def refresh_live(T: dict, pred: Predictor):
             continue
         denied = 0
         fetched = clock()
-        if fetched >= dl:  # 取れたのが締切後なら使わない
+        # 展示前にも時刻表はある。変更時は同じ場の他レースも再整列する。
+        times = info.get("deadlines", {})
+        if update_deadlines(T["date"], v, times, fetched):
+            targets = live_targets(T, visited)
+            dl = deadline_of(T["date"], r["deadline"])
+        if fetched >= dl or dl - fetched > LIVE_BEFORE:
             continue
         if not info["ready"]:
+            continue
+        if (r.get("program_deadline") and fetched >= deadline_of(T["date"], r["program_deadline"])
+                and times.get(r["rno"]) != r["deadline"]):
+            r["live_update_failed"] = True
+            warnings.append(f"{v['name']}{r['rno']}R の延長後の締切を再確認できません")
             continue
         boats = copy.deepcopy(r["boats"])
         by_w = {b["waku"]: b for b in boats}
@@ -787,6 +830,13 @@ def settle_day(P: dict) -> bool:
             _add(day["paired"]["pre"], pre, pay[k], ref)
             _add(day["paired"]["live"], lv, pay[k], ref)
         day["list"].append(rec)
+    if releases:
+        day["inside_samples"] = inside.samples(day["list"], releases)
+        try:
+            past = inside.history(DATA / "history", P["date"])
+            day["inside_check"] = inside.evaluate(past, P["date"], day["inside_samples"])
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
+            warnings.append(f"1号艇の比較を保留: {exc}")
     H["days"][P["date"]] = day  # 同じ日をもう一度照合しても上書きになる（二重計上しない）
     jsave(month_p, H)
     if odds_archive:

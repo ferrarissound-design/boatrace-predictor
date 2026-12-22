@@ -136,7 +136,7 @@ function renderHome() {
       : MODE !== "hit" ? valueLabel(r, done) : hitLabel(r);
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
-      <span class="dl">${r.deadline}</span>
+      <span class="dl">${r.deadline}${r.program_deadline && r.program_deadline !== r.deadline ? '<br><span class="tag hold">変更</span>' : ""}</span>
       <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${confidence(r)}${pk}</span>
       <span class="res">${done ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
       ${age ? `<span class="tag hold age">${age}</span>` : ""}
@@ -389,6 +389,43 @@ function scenarioCard(r) {
     <div class="sub">朝の番組と過去の成績から6艇の組み合わせを分析。展示情報は含みません。検証中のため買い目には未反映です。学習は${esc(trial.through)}まで。</div></details>`;
 }
 
+function deadlineChange(r) {
+  if (!r.program_deadline || r.program_deadline === r.deadline) return "";
+  return `<div class="banner warn">締切変更　${esc(r.program_deadline)} → <strong>${esc(r.deadline)}</strong>（${fmtTime(r.deadline_updated)}確認）</div>`;
+}
+
+function insideCard(r) {
+  if (r.hold || r.live_update_failed) return "";
+  const p = (r.live ? r.pred_live : r.pred_pre)?.p;
+  if (p?.length !== 6 || !p.every(x => x > 0 && x < 1)) return "";
+  const other = Math.max(...p.slice(1));
+  const rival = p.indexOf(other, 1) + 1;
+  const pre = r.pred_pre?.p?.[0];
+  const shift = r.live && pre > 0 && pre < 1 && !r.boats?.some(b => b.sub || b.scratched)
+    ? `朝の${pct(1-pre)}から直前は${pct(1-p[0])}です。` : "";
+  return `<details class="card scenario"><summary>1号艇が1着を逃す確率　${pct(1-p[0])}</summary>
+    <div class="sub">${shift}2〜6号艇で1着確率が最も高いのは${waku(rival)}（${pct(other)}）。<br>
+    通常予想の1号艇の1着確率を100%から引いた値です。進入コースや決まり手は問いません。</div></details>`;
+}
+
+function insideStats(days) {
+  const rows = [];
+  for (const [kind,label] of [["pre","朝"],["live","直前"]]) {
+    const entries = days.map(d => d.inside_check?.[kind]).filter(Boolean);
+    const n = entries.reduce((s,x)=>s+x.n,0);
+    if (!n) continue;
+    for (const key of ["base","candidate"]) {
+      const correct = entries.reduce((s,x)=>s+x[key].correct,0);
+      const error = entries.reduce((s,x)=>s+x[key].error,0);
+      rows.push([label+(key==="base"?"・通常":"・専用"),n,pct(correct/n),(error/n).toFixed(5)]);
+    }
+  }
+  if (!rows.length) return "";
+  return `<details class="card"><summary>1号艇が1着を逃す予測の検証</summary>
+    ${accuracyTable(["方式","対象R","正解率","Brier"],rows)}
+    <div class="sub">締切前に公開された6艇の確率で検証。50%以上なら1号艇以外が勝つと判定します。Brierは予測確率の平均二乗誤差で、小さいほど良好です。専用モデルは過去30日のうち前日までに3日・150件以上ある場合に比較し、買い目には反映しません。</div></details>`;
+}
+
 function renderRace(jcd, rno) {
   setNav("");
   const v = TODAY && TODAY.venues.find((x) => x.jcd === +jcd);
@@ -419,6 +456,7 @@ function renderRace(jcd, rno) {
     ${confidence(r)}<span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}
     ${MODE === "hit" && isSteady(r) ? '<span class="tag steady">堅実</span>' : ""}</div>
+    ${deadlineChange(r)}
     <div class="sub">${TODAY.date}　締切 ${r.deadline} ${now >= deadlineDate(TODAY.date, r.deadline) ? "（締切済み）" : ""}　${esc(v.title)}</div>
     <div class="sub">${r.live
       ? `<span class="tag live">${r.live_update_failed ? "前回の直前情報" : "直前情報を反映済み"}</span> ${fmtTime(r.live_at)} 取得${w ? `／${esc(w.weather || "")} 風${w.wind ?? "-"}m 波${w.wave ?? "-"}cm（${esc(w.as_of || "")}時点）` : ""}`
@@ -452,6 +490,7 @@ function renderRace(jcd, rno) {
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
   h += reliabilityCard(r, TODAY.reliability);
+  h += insideCard(r);
   h += uncertaintyCard(r) + venueCard(r) + oddsCard(r);
   h += scenarioCard(r);
   h += motorCard(boats);
@@ -1152,6 +1191,7 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += triStats(all);
+  h += insideStats(all);
   h += deliveryCard(all, delivery);
   h += executionCard(report?.execution);
   h += accuracyCard(report?.accuracy);

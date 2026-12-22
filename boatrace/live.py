@@ -82,6 +82,27 @@ class ParseError(Exception):
     """ページは取れたが、想定した形で読めなかった"""
 
 
+def parse_deadlines(s: str, date: str, jcd: int) -> dict:
+    """直前情報の場別時刻表。日付・場・全12列の対応と時刻順を確認する。"""
+    hd = date.replace("-", "")
+    for table in re.findall(r"<table\b[^>]*>(.*?)</table>", s, re.S):
+        if "締切予定時刻" not in table:
+            continue
+        links = re.findall(r'/beforeinfo\?rno=(\d+)&jcd=(\d+)&hd=(\d+)"[^>]*>\s*(\d+)R\s*</a>',
+                           htmllib.unescape(table))
+        if links != [(str(i), f"{jcd:02d}", hd, str(i)) for i in range(1, 13)]:
+            continue
+        for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.S):
+            cells = [_clean(x) for x in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)]
+            if len(cells) != 13 or cells[0] != "締切予定時刻":
+                continue
+            times = cells[1:]
+            if (all(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", t) for t in times)
+                    and all(a < b for a, b in zip(times, times[1:]))):
+                return dict(enumerate(times, 1))
+    return {}
+
+
 def beforeinfo(date: str, jcd: int, rno: int) -> dict:
     """締切前は毎回取り直す（展示後の欠場・選手交代に気づくため）。
     出揃ったページは記録として保存する（読み返しはしない）。"""
@@ -89,6 +110,9 @@ def beforeinfo(date: str, jcd: int, rno: int) -> dict:
     url = f"{OFFICIAL}/beforeinfo?rno={rno}&jcd={jcd:02d}&hd={hd}"
     s = http.get(url).decode("utf-8", errors="replace")
     info = parse_beforeinfo(s)
+    info["deadlines"] = parse_deadlines(s, date, jcd)
+    if "締切予定時刻が変更" in s and not info["deadlines"]:
+        raise ParseError(f"変更後の締切予定時刻を確認できません {url}")
     if not info["boats"] and "データがありません" not in s:
         raise ParseError(f"直前情報ページを読めない {url}")
     if info["ready"]:
