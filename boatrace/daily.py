@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 import traceback
+from contextlib import nullcontext
 
 from . import accuracy, audit, http, inside, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue
 from .config import CACHE, DATA, JST, VENUES, WORK
@@ -35,6 +36,9 @@ from .predict import Predictor, adjust_third
 SCHEMA = 2
 BETS = ("win", "place", "exacta", "quinella", "trifecta")
 LIVE_BEFORE = dt.timedelta(minutes=40)   # 締切の何分前から直前情報を見に行くか
+RUSH_BEFORE = dt.timedelta(minutes=12)
+LIVE_MARGIN = dt.timedelta(seconds=55)  # 展示反映後に公開のために残す時間
+ODDS_MARGIN = dt.timedelta(seconds=90)  # オッズ取得時はより早く取得を切り上げる
 KEEP_DAYS = 3                            # Actions 上で直前HTMLキャッシュを残す日数
 RAW_KEEP_DAYS = 400                      # Actions 上で再学習用のLZHキャッシュを残す日数（約48MB/年）
 WAIT_ERROR_AFTER = dt.time(8, 0)         # この時刻を過ぎても番組表が無ければ失敗扱い
@@ -315,6 +319,26 @@ def live_targets(T, visited):
     )
 
 
+def pop_live_target(targets, now):
+    """公開の余裕がない先頭のために、まだ間に合う他場の初回取得を止めない。"""
+    dl, has_odds, *_ = targets[-1]
+    margin = ODDS_MARGIN if has_odds else LIVE_MARGIN
+    if now < dl <= now + margin:
+        for i in range(len(targets) - 2, -1, -1):
+            later, _, _, _, _, race = targets[i]
+            if later > now + RUSH_BEFORE:
+                break
+            if later > now + ODDS_MARGIN and not race.get("live"):
+                # 見送った先頭は残す。展示待ちや時刻変更なら再び取得対象になる。
+                return targets.pop(i)
+    return targets.pop()
+
+
+def publication_budget(publish_by):
+    """後続の展示・出走表の再取得でも先に作った予想の公開時間を守る。"""
+    return http.time_budget((publish_by - clock()).total_seconds()) if publish_by else nullcontext()
+
+
 def refresh_live(T: dict, pred: Predictor):
     visited = set()
     targets = live_targets(T, visited)
@@ -342,14 +366,14 @@ def refresh_live(T: dict, pred: Predictor):
     denied = 0
     publish_by = None
     while targets:
-        dl, _, _, _, v, r = targets.pop()
         # 次の場の展示・オッズを待つ間に、取得済みの直前予想の公開が遅れるのを防ぐ。
         if publish_by and clock() >= publish_by:
             break
+        dl, _, _, _, v, r = pop_live_target(targets, clock())
         if not (dl - LIVE_BEFORE <= clock() < dl):
             continue
         if rush:
-            if attempts >= 4 or dl - clock() > dt.timedelta(minutes=12):
+            if attempts >= 4 or dl - clock() > RUSH_BEFORE:
                 continue
             # 展示だけ成功しオッズが欠けた場合は、追加回の4レース枠内で早めに再試行する。
             complete = r.get("odds_at") and r.get("live_at") and r["odds_at"] >= r["live_at"]
@@ -362,7 +386,8 @@ def refresh_live(T: dict, pred: Predictor):
             continue
         visited.add((v["jcd"], r["rno"]))
         try:
-            info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
+            with publication_budget(publish_by):
+                info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
         except Exception as e:
             r["live_update_failed"] = True
             errors.append(f"直前情報 {v['name']}{r['rno']}R: {e}")
@@ -392,7 +417,8 @@ def refresh_live(T: dict, pred: Predictor):
                 if w in by_w and bi.get("toban") and bi["toban"] != by_w[w]["toban"]]
         if subs:
             try:
-                card = live.racelist(T["date"], v["jcd"], r["rno"])
+                with publication_budget(publish_by):
+                    card = live.racelist(T["date"], v["jcd"], r["rno"])
                 fetched = clock()
                 if fetched >= dl:
                     continue
@@ -413,7 +439,7 @@ def refresh_live(T: dict, pred: Predictor):
                          live=False, live_at=None, pred_live=None,
                          **{k: None for k in VALUE_KEYS})
                 _show_pre(r)
-                publish_by = publish_by or dl - dt.timedelta(seconds=90)
+                publish_by = min(publish_by or dl, dl - ODDS_MARGIN)
                 continue
             for w in subs:
                 b = by_w[w]
@@ -464,9 +490,9 @@ def refresh_live(T: dict, pred: Predictor):
             stop = min(dl, publish_by) if publish_by else dl
             with http.time_budget(min(45., (stop-clock()).total_seconds())):
                 val, od = live_value(T, v, r, res, pred, dl)
-        publish_by = publish_by or dl - dt.timedelta(seconds=55)
+        publish_by = min(publish_by or dl, dl - LIVE_MARGIN)
         if od is not None:
-            publish_by = min(publish_by, dl - dt.timedelta(seconds=90))
+            publish_by = min(publish_by, dl - ODDS_MARGIN)
             watch = {bt: val["value_picks"][bt] + res["picks"][bt] for bt in BETS}
             trail = signals.snapshot(r.get("odds_history", []), val["odds_at"], od["updated"], watch, od)
             r["odds_history"] = trail
@@ -710,6 +736,7 @@ def settle_day(P: dict) -> bool:
     if publication.load(DATA, P["date"]):
         day["published"] = {mode: _blank() for mode in ("hit", "value", "return")}
         day["delivery"] = publication.stats(DATA, P["date"])
+        day["delivery"]["coverage"] = publication.coverage(P, releases, pay)
         day["timing"] = timing.results({k: (p, refund.get(k, set())) for k, p in pay.items()})
     seen = set()
     for r in P["races"]:
@@ -1025,8 +1052,17 @@ def run(now_override: dt.datetime | None = None) -> dict:
     jsave(tp, T)
     # 成績ページ用の月一覧
     months = sorted(p.stem for p in (DATA / "history").glob("????-??.json"))
+    delivery = dict(date=target, **publication.stats(DATA, target))
+    if delivery["attempts"] and not T.get("stale") and T["status"] == OK and T.get("audit_head"):
+        finished = {(v["jcd"], r["rno"]) for v in T["venues"] for r in v["races"] if r.get("result")}
+        if finished:
+            batch = compact(T)
+            try:
+                delivery["coverage"] = publication.coverage(batch, publication.published(DATA, batch), finished)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                warnings.append(f"直前予想の公開状況を集計できません: {exc}")
     jsave(DATA / "history" / "index.json", dict(months=months, updated_at=iso(now), return_validation=report,
-                                              delivery=dict(date=target, **publication.stats(DATA, target))))
+                                              delivery=delivery))
     WORK.mkdir(exist_ok=True)
     (WORK / "errors.txt").write_text("\n".join(errors))
     return T

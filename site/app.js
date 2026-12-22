@@ -1143,9 +1143,29 @@ function diagnosisCard(report) {
     <div class="sub">最初に該当した除外理由で分類。表の収支は除外した買い目を各100円で買った場合です。券種別で新たに加わった買い目は含みません。</div>${days}</details></div>`;
 }
 
+function liveCoverage(days, current) {
+  const rows = days.map(d => d.delivery?.coverage).filter(Boolean);
+  const sum = {published:0, unconfirmed:0, missing:0, held:0};
+  for (const row of rows) {
+    for (const key of Object.keys(sum)) sum[key] += row[key];
+  }
+  function line(label, counts) {
+    if (!counts) return "";
+    const {published, unconfirmed, missing, held} = counts;
+    const total = published + unconfirmed + missing + held;
+    if (!total) return "";
+    return `<p class="sub">${label}　<strong>${pct(published/total)}（${published}/${total}R）</strong><br>
+      公開未確認 ${unconfirmed}R ／ 直前予想なし ${missing}R ／ 保留 ${held}R</p>`;
+  }
+  const result = line(esc(current?.date || "")+" 速報", current?.coverage)
+    + line("確定 "+rows.length+"日間", sum);
+  return result ? `<h4>直前予想の締切前公開率</h4>${result}
+    <div class="sub">結果を取得したレースが対象。公開未確認は直前予想を作成したものの、締切前の最終公開版で確認できなかったレースです。</div>` : "";
+}
+
 function deliveryCard(days, current) {
   const recorded = days.filter(d => d.published);
-  const info = current?.attempts ? `<div class="sub">${esc(current.date)} 前回までの公開成功率 ${pct(current.successes/current.attempts)}（${current.successes}/${current.attempts}回）。開始から公開まで平均 ${current.average == null ? "－" : current.average+"秒"}。最終成功 ${fmtTime(current.last)}</div>` : "";
+  const info = current?.attempts ? `<div class="sub">${esc(current.date)} 前回までの更新処理の公開成功率 ${pct(current.successes/current.attempts)}（${current.successes}/${current.attempts}回）。開始から公開まで平均 ${current.average == null ? "－" : current.average+"秒"}。最終成功 ${fmtTime(current.last)}</div>` : "";
   const delay = current?.quotes ? `<div class="sub">オッズ取得から初回公開まで平均 ${current.odds_delay}秒。公開した${current.quotes}件のうち締切前は${current.on_time}件。</div>` : "";
   if (!recorded.length && !info) return "";
   const modes = [["hit","的中重視"],["value","期待値重視"],["return","回収率重視"]];
@@ -1155,6 +1175,7 @@ function deliveryCard(days, current) {
     return [label,agg];
   });
   return `<div class="card"><h3>締切前に公開できた予想</h3>${info}${delay}
+    ${liveCoverage(recorded, current)}
     ${recorded.length ? `<div class="sub">公開記録のある${recorded.length}日間・各100円換算<br>${totals.map(([label,a]) => totalReturn(label,a)).join("<br>")}</div>
     <table class="stats">${head()}<tbody>${totals.map(([label,a]) => row(label,a,true)).join("")}</tbody></table>` : '<div class="sub">公開後、翌日の結果照合から集計します。</div>'}
     <div class="sub">締切より前にGitHub Pagesの公開成功を確認した最後の版で集計。未公開・保留は除外します。端末への到着時刻とは異なります。</div></div>`;
