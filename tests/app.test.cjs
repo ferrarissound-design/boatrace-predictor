@@ -555,3 +555,23 @@ test("6点を選抜分と追加分に分け、抑制案と現行の差を表示"
   assert.match(html,/収支差 -500円/);
   assert.doesNotMatch(html,/NaN|undefined|Infinity/);
 });
+
+test("変更後の締切と番組表の元時刻を区別して表示する",()=>{
+  const {run}=screen();
+  assert.equal(run('deadlineChange({deadline:"09:22"})'),"");
+  const html=run('deadlineChange({deadline:"09:22",program_deadline:"08:47",deadline_updated:"2026-12-22T08:29:00+09:00"})');
+  assert.match(html,/締切変更.*08:47.*09:22/);
+});
+
+test("1号艇以外が勝つ確率は6艇の時に通常予想から計算し、専用モデルの採点を区別する",()=>{
+  const {run}=screen();
+  const html=run('var oneRace={live:true,pred_pre:{p:[.6,.2,.05,.05,.05,.05]},pred_live:{p:[.5,.2,.1,.1,.05,.05]}};insideCard(oneRace)');
+  assert.match(html,/1着を逃す確率.*50.0%/);
+  assert.match(html,/朝の40.0%/);
+  assert.match(html,/waku w2/);
+  assert.equal(run("insideCard({...oneRace, hold:true})"),"");
+  assert.equal(run('insideCard({pred_pre:{p:[0,.2,.2,.2,.2,.2]}})'),"");
+  assert.equal(run("insideStats([{}])"),"");
+  const stats=run("insideStats([{inside_check:{live:{n:2,base:{error:.5,correct:1},candidate:{error:.6,correct:1}}}}])");
+  assert.match(stats,/直前・通常.*0.25000.*直前・専用.*0.30000/);
+});

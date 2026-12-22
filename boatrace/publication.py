@@ -64,6 +64,8 @@ def lead(data, day):
 def published(data, batch, timing=None):
     """公開時刻は Pages アクションの成功確認後。失敗、締切同時、未記録は含めない。"""
     releases = load(data, batch["date"])
+    # 前倒しが発表された場合は旧時刻で間に合っていても採点しない。
+    final = {(r["jcd"], r["rno"]): r["deadline"] for r in batch.get("races", []) if r.get("deadline")}
     times = {}
     for run, r in releases.items():
         if r["ok"] and r["head"]:
@@ -82,6 +84,11 @@ def published(data, batch, timing=None):
         for key, r in latest.items():
             if stamp >= audit.deadline(batch["date"], r["deadline"]):
                 continue
+            if key in final and final[key] != r["deadline"]:
+                if stamp >= audit.deadline(batch["date"], final[key]):
+                    continue
+                # 公開版は書き換えず、締切何分前かの比較だけ最終時刻に合わせる。
+                r = dict(r, deadline=final[key])
             if timing is not None:
                 timing.observe(key, batch["date"], stamp, r)
             if key not in out or out[key][0] < stamp:
