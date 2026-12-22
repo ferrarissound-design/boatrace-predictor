@@ -174,6 +174,37 @@ function renderHome() {
 const triMethods = {prob:"予測確率順", blend:"確率とオッズを併用", market:"6点内の人気順"};
 const triRisk = {low:"低", mid:"中", high:"高"};
 
+function expansionDetail(plan, order) {
+  if (plan.action !== 6 || !plan.expansion) return "";
+  const three = plan.options[plan.method];
+  const added = plan.six.filter(c => !three.includes(c));
+  const {n, days, yen, limited} = plan.expansion;
+  const past = n ? `${days}日・${n}Rで追加分の回収率は${pct(yen/(300*n))}` : "対象履歴なし";
+  const comparison = limited
+    ? `比較用の抑制案は${plan.reduced === 3 ? "3点" : "見送り"}です。`
+    : "比較用の抑制案も6点です。";
+  const mark = order && added.includes(order) ? ' <span class="hit">追加分で的中</span>' : "";
+  const group = (name, items) => `<div class="sub">${name}</div><div class="tri-list">${items.map(c => `<span>${combo(c)}</span>`).join("")}</div>`;
+  return group("選抜3点", three) + group("追加3点（計6点）" + mark, added) +
+    `<div class="sub">直近30日の全国集計（前日まで）　${past}。${comparison}</div>`;
+}
+
+function expansionStats(data, headers, summary) {
+  const compared = data.filter(x => x.scores.reduced);
+  if (!compared.length) return "";
+  const expanded = compared.filter(x => x.scores.extra);
+  const changed = compared.filter(x => x.scores.auto[0] !== x.scores.reduced[0]);
+  const saved = changed.reduce((s,x) => s + 100*(6-x.scores.reduced[0]), 0);
+  const lost = changed.reduce((s,x) => s + x.scores.auto[1] - x.scores.reduced[1], 0);
+  return `<details><summary>6点に増やした効果と抑制案の比較</summary>
+    ${expanded.length ? `<p class="sub">6点を選んだ${expanded.length}Rの内訳。追加3点は6点のうち選抜3点を除いた組です。</p>
+    ${accuracyTable(headers,[summary("選抜3点","selected",expanded),summary("追加3点","extra",expanded),summary("計6点","six",expanded)])}` : '<p class="sub">まだ6点判定がありません。</p>'}
+    <p class="sub">前日までの30日間に全国で5日以上・60R以上の通常決着があり、追加分の回収率が100%未満なら、比較用に3点（合計確率24%未満は見送り）で試算します。自動判定は変更しません。</p>
+    ${accuracyTable(headers,[summary("現行","auto",compared),summary("抑制案","reduced",compared)])}
+    <p class="sub">比較開始後の${compared.length}R中、判定の違いは${changed.length}R。購入額の減少 ${saved.toLocaleString()}円、払戻の減少 ${lost.toLocaleString()}円、収支差 ${money(saved-lost)}。対象Rは見送りを除いた件数です。</p>
+  </details>`;
+}
+
 function triCard(r) {
   if (MODE !== "hit" || r.hold || r.live_update_failed) return "";
   const prediction = r.live ? r.pred_live : r.pred_pre;
@@ -197,7 +228,7 @@ function triCard(r) {
   const mark = order && choices.length ? (choices.includes(order) ? ' <span class="hit">的中</span>' : ' <span class="miss">不的中</span>') : "";
   return `<div class="card tri-plan">
     <h3>3連単の自動判定　${plan.action ? plan.action+"点" : "見送り"}${mark} <span class="tag">検証中</span></h3>
-    <div class="tri-list">${choices.map(c => `<span>${combo(c)}</span>`).join("")}</div>
+    ${expansionDetail(plan, order) || `<div class="tri-list">${choices.map(c => `<span>${combo(c)}</span>`).join("")}</div>`}
     <span class="tag ${plan.risk === "high" ? "hold" : ""}">波乱リスク ${triRisk[plan.risk]}</span> ${esc(reasons[plan.reason])}
     <details><summary>6点の合計確率 ${pct(plan.mass)} ・ 判定の根拠</summary>
     <div class="sub">波乱は上位6点が外れるリスクです。高い場合は見送ります。6点の合計40%以上かつ追加分16%以上なら6点、条件を満たさず3点の合計が24%以上なら3点を検討します。取得時の最低オッズが点数を下回る案は除きます。<br>
@@ -228,6 +259,7 @@ function triStats(days) {
   return `<div class="card"><h3>3連単の点数別成績・締切前の公開版</h3>
     <div class="sub">${data.length}R中、自動判定は3点 ${auto3}R、6点 ${bought.length-auto3}R、見送り ${data.length-bought.length}R。各100円。的中率の分母から見送りを除きます。</div>
     ${accuracyTable(headers,[summary("選抜3点","selected"),summary("上位6点","six"),summary("自動（検証中）","auto")])}
+    ${expansionStats(data,headers,summary)}
     <details><summary>同じレースで比較・波乱判定の結果</summary>
     <p class="sub">自動判定で見送らなかったレースだけで比較</p>
     ${accuracyTable(headers,[summary("選抜3点","selected",bought),summary("上位6点","six",bought),summary("自動","auto",bought)])}

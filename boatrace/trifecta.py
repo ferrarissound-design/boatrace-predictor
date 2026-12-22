@@ -9,6 +9,7 @@ from .model import settle, shortlist_three, winning_payout
 
 METHODS = ("blend", "prob", "market")
 WINDOW = 90
+EXPANSION_DAYS = 30
 
 
 def _winner(rows, base, minimum):
@@ -31,6 +32,24 @@ def _winner(rows, base, minimum):
     return best[2]
 
 
+def expansion_history(rows, date):
+    """全国の直前30日。制限中も元の6点案を採点し、再開の判定に使う。"""
+    start = (dt.date.fromisoformat(date) - dt.timedelta(days=EXPANSION_DAYS)).isoformat()
+    dates = set()
+    n = yen = 0
+    for day, scores in rows:
+        if not start <= day < date:
+            continue
+        # 旧版には制限がないため、自動判定が6点の回から差額を復元できる。
+        if scores.get("auto", [0])[0] != 6:
+            continue
+        dates.add(day)
+        n += 1
+        yen += scores["six"][1] - scores["selected"][1]
+    ready = n >= 60 and len(dates) >= 5
+    return dict(n=n, days=len(dates), yen=yen, limited=ready and yen < 300*n)
+
+
 def strategies(days, date):
     """前日までの公開済みの通常決着だけを使用。比較が弱くなれば自動で元に戻す。"""
     start = (dt.date.fromisoformat(date) - dt.timedelta(days=WINDOW)).isoformat()
@@ -45,13 +64,15 @@ def strategies(days, date):
                 row = (day, saved["scores"])
                 all_rows.append(row)
                 venues[race["j"]].append(row)
+    expansion = expansion_history(all_rows, date)
     common = _winner(all_rows, "blend", 180)
     out = {}
     for venue in VENUES:
         rows = venues[venue]
         method = _winner(rows, common, 60)
         scope = "venue" if method != common else "global" if common != "blend" else "default"
-        out[venue] = dict(method=method, scope=scope, local_n=len(rows), total_n=len(all_rows))
+        out[venue] = dict(method=method, scope=scope, local_n=len(rows), total_n=len(all_rows),
+                          expansion=expansion)
     return out
 
 
@@ -109,7 +130,11 @@ def forecast(items, p, uncertainty, strategy):
         action, reason = 3, "focus"
     else:
         action, reason = 0, "price" if focus or expand else "thin"
-    return dict(**strategy, **assessment, extra=extra,
+    # 抑制案は比較専用。元の6点判定を残して、追加しなかった場合も追跡する。
+    reduced = action
+    if action == 6 and strategy["expansion"]["limited"]:
+        reduced = 3 if focus else 0
+    return dict(**strategy, **assessment, extra=extra, reduced=reduced,
                 reason=reason, action=action, options=options, six=six)
 
 
@@ -117,9 +142,14 @@ def score(plan, pay, refund):
     """保存済みの候補を精算。見送りの点数はゼロ。返還、特払いは的中に含めない。"""
     choices = plan["options"]
     selected = choices[plan["method"]]
-    auto = {0: [], 3: selected, 6: plan["six"]}[plan["action"]]
+    by_count = {0: [], 3: selected, 6: plan["six"]}
     scores = {}
-    for name, combos in dict(choices, selected=selected, six=plan["six"], auto=auto).items():
+    groups = dict(choices, selected=selected, six=plan["six"], auto=by_count[plan["action"]])
+    if "reduced" in plan:
+        groups["reduced"] = by_count[plan["reduced"]]
+    if plan["action"] == 6:
+        groups["extra"] = [c for c in plan["six"] if c not in selected]
+    for name, combos in groups.items():
         yen = sum(settle("trifecta", c, pay, refund) for c in combos)
         hit = any(winning_payout("trifecta", c, pay) > 0 for c in combos)
         scores[name] = [len(combos), yen, int(hit)]

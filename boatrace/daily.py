@@ -821,6 +821,17 @@ def settle_day(P: dict) -> bool:
     return True
 
 
+def backfill_morning_risk(T: dict, now: dt.datetime):
+    """更新前の朝予想の確率から表示を補完。締切済みの予想・採点には触れない。"""
+    for venue in T["venues"]:
+        for race in venue["races"]:
+            pre = race.get("pred_pre")
+            if not pre or "tri_risk" in pre or race.get("result") or not race.get("deadline"):
+                continue
+            if now < deadline_of(T["date"], race["deadline"]):
+                pre["tri_risk"] = trifecta.risk_level(pre["picks"]["trifecta"], pre["p"], pre.get("uncertainty"))
+
+
 def backfill_setsu(T: dict, pred: Predictor | None = None):
     """今節成績や平均STの項目が入る前に作った today.json に、番組表と Predictor から補完する。
     番組表は取得済み（キャッシュ）のものを読む"""
@@ -937,6 +948,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
                     dict(jcd=v["jcd"], motor_no=b.get("motor_no"), motor_2r=b.get("motor_2r"))
                     for v in T["venues"] for r in v["races"] for b in r["boats"]])
             audit.verify(DATA / "audit", compact(T))
+            backfill_morning_risk(T, clock())
             backfill_setsu(T, pred)
             if os.getenv("BOATRACE_RUSH") != "true":
                 refresh_results(T)
