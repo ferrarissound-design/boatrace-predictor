@@ -106,8 +106,11 @@ def interval(days):
     return np.quantile(diff, [.025, .975]).tolist()
 
 
-def evaluate_variants(races, rows, order, variants: dict[str, tuple]):
-    """variants: {名前: (x, first_w, second, third, win_probs)} を同じレース集合で一括採点する。"""
+def evaluate_variants(races, rows, order, variants: dict[str, tuple], *, return_mask=False):
+    """variants: {名前: (x, first_w, second, third, win_probs)} を同じレース集合で一括採点する。
+
+    1着も比較するときは return_mask=True で、払戻と照合できたレースのマスクも返す。
+    """
     keys = rows.race_key.to_numpy()[::6]
     pay = races.set_index("race_key").pay
     codes = rows.finish_code.str[0].isin(REFUND_CODES).to_numpy().reshape(-1, 6)
@@ -116,6 +119,7 @@ def evaluate_variants(races, rows, order, variants: dict[str, tuple]):
     per_day_hits = {k: {} for k in names}
     race_hits = {k: [] for k in names}
     day_counts = {}
+    matched = np.zeros(len(order), dtype=bool)
     combo_id = {s: i for i, s in enumerate(COMBOS)}
     for start in range(0, len(order), 512):
         end = start + 512
@@ -135,6 +139,7 @@ def evaluate_variants(races, rows, order, variants: dict[str, tuple]):
             payouts = json.loads(pay.at[key]).get("trifecta", [])
             if len(payouts) != 1 or payouts[0]["combo"] != actual:
                 continue
+            matched[i] = True
             target = combo_id[actual]
             refunds = set(np.flatnonzero(codes[i]) + 1)
             dkey = key.split("_")[0]
@@ -171,7 +176,8 @@ def evaluate_variants(races, rows, order, variants: dict[str, tuple]):
                     delta_points=100 * (only[new_k] - only[base_k]) / n,
                     delta_day_bootstrap_95=interval(days))
 
-    return n, len(day_counts), metrics, diff_between
+    result = n, len(day_counts), metrics, diff_between
+    return (*result, matched) if return_mask else result
 
 
 def compare(races, entries, model, extra_pre: dict | None = None, live_bundle: dict | None = None):

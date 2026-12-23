@@ -26,6 +26,15 @@ def _missing() -> dict:
     return json.loads(MISSING.read_text()) if MISSING.exists() else {}
 
 
+def retry_pending_result(d: dt.date):
+    """過去の一括取得で404を記録していても、照合待ちの当日分だけは再確認する。"""
+    missing = _missing()
+    key = f"K{d:%Y%m%d}"
+    if key in missing:
+        del missing[key]
+        MISSING.write_text(json.dumps(missing, indent=0, sort_keys=True))
+
+
 def fetch(kind: str, d: dt.date) -> bytes | None:
     """LZHを取得（キャッシュ優先）。ファイルが無い日は None。"""
     assert kind in ("K", "B")

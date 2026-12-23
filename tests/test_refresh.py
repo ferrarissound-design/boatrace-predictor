@@ -114,3 +114,38 @@ def test_live_adds_previous_podium_only_for_compatible_trees():
     assert new["learning"]["podium"]
     assert not p.race(boats, 4, "pre")["learning"]["podium"]
     assert new["p"][0] > old["p"][0]
+
+
+@pytest.mark.parametrize("kind", ["pre", "live"])
+def test_refresh_scores_first_only_on_the_same_races_as_trifecta(kind):
+    def read(name):
+        return json.loads((DATA / (name + ".json")).read_text())
+
+    races, entries = synth(days=10)
+    e = prepare(races, entries)
+    e["motor_no"] = e.waku
+    table, _ = motor.windows(motor.daily_stats(e))
+    model = read("gbm_" + kind)
+    history = refresh.course_history(e)
+    if kind == "live":
+        history["earlier_podium"] = refresh.earlier_podium(e)
+    first = refresh.deployed_first(read("model"))
+    places, motors = read("places_model"), read("motor_model")[kind]
+    # 1件を残し、ほかは払戻なし・着順不一致・複数払戻にする。
+    keep = races.index[-1]
+    races.loc[races.index[:-3], "pay"] = "{}"
+    for i in races.index[-3:-1]:
+        pay = json.loads(races.at[i, "pay"])
+        if i == races.index[-3]:
+            pay["trifecta"][0]["combo"] = pay["trifecta"][0]["combo"][::-1]
+        else:
+            pay["trifecta"] *= 2
+        races.at[i, "pay"] = json.dumps(pay)
+    full = refresh.compare(kind, model, model, races, e, history, first, places, table, motors)
+    one = e[e.race_key == races.at[keep, "race_key"]]
+    valid = refresh.compare(kind, model, model, races, one, history, first, places, table, motors)
+    assert full["races"] == full["days"] == 1
+    for name in ("current", "candidate"):
+        assert full["metrics"][name] == pytest.approx(valid["metrics"][name])
+        assert full["metrics"][name]["first_hits"] <= 1
+    assert not full["accepted"]

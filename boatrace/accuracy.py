@@ -58,11 +58,19 @@ def measure(day, trial, vp):
                     accumulate(day.setdefault(label, {}), key, [1, hit, p, prob, q, yen])
 
 
-def published(day, trial, vp, pay, refunds):
+def published(day, trial, vp, pay, refunds, *, version=None):
     measure(day, trial, vp)
     winners = pay.get("trifecta") or []
     if not trial["orders"] or refunds or len(winners) != 1 or "特払" in (pay.get("trifecta_note") or ""):
         return
+    if version is not None:
+        # 前回の期待値候補を残しても、古いオッズ時点の比較を今回の6点と混ぜない。
+        day["orders_verified"] = True
+        if (not version.get("live_at") or not version.get("odds_at")
+                or version["odds_at"] < version["live_at"]
+                or trial["orders"].get("current") != (version.get("live") or {}).get("trifecta")):
+            day["orders_skipped"] = day.get("orders_skipped", 0) + 1
+            return
     for name, combos in trial["orders"].items():
         order_result(day, name, combos, winners[0]["combo"],
                      sum(settle("trifecta", c, pay, refunds) for c in combos))
@@ -74,11 +82,14 @@ def summary(days):
     for day in days:
         for group in ("scores", "bands", "market", "breakeven", "orders"):
             for key, row in day.get(group, {}).items():
-                accumulate(totals[group], key, row)
+                # 導入前の集計では、取得時の6点と公開時の6点が同じか判定できない。
+                legacy = group == "orders" and key != "value" and not day.get("orders_verified")
+                accumulate(totals["legacy_orders" if legacy else group], key, row)
         for key, row in day.get("methods", {}).items():
             methods[key].append(row)
     out = dict(days=sum(bool(day.get("races")) for day in days), races=sum(day.get("races", 0) for day in days),
-               scores={}, methods={}, orders=totals["orders"])
+               scores={}, methods={}, orders=totals["orders"], legacy_orders=totals["legacy_orders"],
+               orders_skipped=sum(day.get("orders_skipped", 0) for day in days))
     # 各日の同じ候補での二乗誤差の差（試験−元の予測）を組にしたまま再標本化。
     paired = {}
     for i, day in enumerate(days):

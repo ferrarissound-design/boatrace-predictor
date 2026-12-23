@@ -125,11 +125,21 @@ def band(p: float) -> str:
     return "大穴"
 
 
+def refunded_bet(note: str) -> bool:
+    """券種全体の返還。特定の返還艇が記された注記とは区別する。"""
+    if not note:
+        return False
+    text = re.sub(r"\s+", "", note)
+    return "不成立" in text or "全額返還" in text or text in ("返還", "返還100", "返還100円", "全返還")
+
+
 def settle(bet_type: str, combo: str, pay: dict, refund_boats: set) -> int:
     """100円買った時の払戻（円）。返還艇を含む買い目は100円返還。"""
     if any(int(c) in refund_boats for c in combo.split("-")):
         return 100
     note = pay.get(bet_type + "_note") or ""
+    if refunded_bet(note):
+        return 100
     if "特払" in note:
         amount = re.search(r"特払(?:い)?\s*([0-9]+)", note)
         return int(amount[1]) if amount else 70
@@ -138,6 +148,9 @@ def settle(bet_type: str, combo: str, pay: dict, refund_boats: set) -> int:
 
 def winning_payout(bet_type: str, combo: str, pay: dict) -> int:
     """的中した組番の払戻のみ。返還と特払いは的中に含めない。"""
+    note = pay.get(bet_type + "_note") or ""
+    if refunded_bet(note) or "特払" in note:
+        return 0
     for x in pay.get(bet_type, []) or []:
         a, b = x["combo"], combo
         if bet_type == "quinella":

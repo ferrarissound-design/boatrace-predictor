@@ -22,6 +22,7 @@ async function getJSON(path, source) {
     const r = await fetch(path, { cache: "no-cache", signal: controller.signal });
     if (!r.ok) throw new Error(path + " " + r.status);
     if (r.headers.get("X-Offline")) source.cached = true;
+    if (r.headers.get("X-Older-Response")) source.older = source.cached = true;
     return await r.json();
   } finally {
     clearTimeout(timeout);
@@ -83,18 +84,67 @@ function setNav(name) {
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === name));
 }
 
+// 結果画面と一覧では締切前の最終公開版を使う。取得時の予想データは上書きしない。
+function resultView(r) {
+  const saved = r?.result?.published;
+  if (!saved || saved.state === "same") return r;
+  if (saved.state !== "snapshot") {
+    return {...r, noPublic:true, live:false, hold:null, boats:[], pred_live:null, pred_pre:null,
+      value_picks:null, return_picks:null};
+  }
+  const picks = Object.fromEntries(Object.entries(saved.hit).map(([kind,items])=>
+    [kind,items.map(combo=>({combo}))]));
+  const result = {...r.result, ...saved.scores};
+  const boats = r.boats.map(b=>({...b,p:saved.p?.[b.waku-1]}));
+  return {...r, result, boats, picks, live:saved.live, live_update_failed:false, hold:null,
+    pred_live:saved.live ? {p:saved.p,tri_v1:saved.tri_v1,win_blend_v1:saved.win_blend_v1} : null,
+    value_picks:saved.value_picks,return_picks:saved.return_picks,return_method:saved.return_method,
+    odds_at:saved.odds_at,odds_updated:null};
+}
+
+function receiptLabel(r) {
+  const receipt = r.result?.published;
+  if (!receipt) return "";
+  const time = receipt.at ? new Date(receipt.at).toLocaleTimeString("ja-JP",
+    {hour:"2-digit",minute:"2-digit",second:"2-digit",timeZone:"Asia/Tokyo"}) : "";
+  if (receipt.state === "missing") return "締切前の公開を確認できないため、的中判定はありません。";
+  if (receipt.state === "held") return time+" 公開時は予想保留のため、的中判定はありません。";
+  return "締切前の最終公開版　"+time+"（速報の着順で判定）";
+}
+
+// 取得版と異なる場合は、監査履歴にない倍率や推奨理由を補わない。
+function archivedResult(v, r) {
+  const header = `<div class="card"><h3>${esc(v.name)} ${r.rno}R　締切 ${esc(r.deadline)}</h3>
+    ${r.cancelled ? "レース中止" : `結果 ${combo(r.result.order)} ${r.result.trifecta_yen ? "3連単 "+r.result.trifecta_yen.toLocaleString()+"円" : ""} ${esc(r.result.note)}
+    <div class="sub">${receiptLabel(r)}</div>`}</div>`;
+  if (r.noPublic || r.cancelled) return header;
+  if (MODE !== "hit") {
+    const vp = valueOf(r);
+    return header + modeSwitch() + (vp ? valueSection(r) : '<div class="card sub">公開時の買い目はありません。</div>');
+  }
+  const list = Object.entries(BET_NAMES).map(([bt,name])=>{
+    const picks = r.picks[bt];
+    const mark = !picks.length ? "見送り" : r.result.hits[bt] ? "的中" : "不的中";
+    return `<div class="card"><h3>${name}　${mark}</h3>
+      <div class="tri-list">${picks.map(x=>`<span>${combo(x.combo)}</span>`).join("")}</div></div>`;
+  }).join("");
+  return header + modeSwitch() + triCard(r) + `<h2>公開した買い目・${r.live?"直前":"朝"}予想</h2>${list}`;
+}
+
 function hitMark(r) {
+  if (r.noPublic) return combo(r.result.order);
   if (!r.result) return "";
+  const finish = `<span class="race-order">結果 ${combo(r.result.order)}</span>`;
   if (MODE !== "hit") {
     const vp = valueOf(r), h = (MODE === "return" ? r.result.hits_return : r.result.hits_value);
-    if (!vp || !h) return combo(r.result.order);
+    if (!vp || !h) return finish;
     const bts = Object.keys(BET_NAMES).filter((k) => (vp[k] || []).length);
-    if (!bts.length) return `${combo(r.result.order)}<br><span class="sub">見送り</span>`;
-    return `${combo(r.result.order)}<br>${bts.map((k) => `<span class="${h[k] ? "hit" : "miss"}">${BET_NAMES[k]}${h[k] ? "○" : "×"}</span>`).join(" ")}`;
+    if (!bts.length) return `${finish} <span class="sub">見送り</span>`;
+    return `${finish} ${bts.map((k) => `<span class="${h[k] ? "hit" : "miss"}">${BET_NAMES[k]}${h[k] ? "○" : "×"}</span>`).join(" ")}`;
   }
   const h = r.result.hits;
   const parts = ["win", "exacta", "trifecta"].map((k) => `<span class="${h[k] ? "hit" : "miss"}">${BET_NAMES[k]}${h[k] ? "○" : "×"}</span>`);
-  return `${combo(r.result.order)}<br>${parts.join(" ")}`;
+  return `${finish} ${parts.join(" ")}`;
 }
 
 // ---------------------------------------------------------------- 状態
@@ -125,20 +175,22 @@ function renderHome() {
   }
   const now = Date.now();
   const all = [];
-  T.venues.forEach((v) => v.races.forEach((r) => all.push({ v, r, t: deadlineDate(T.date, r.deadline) })));
+  T.venues.forEach((v) => v.races.forEach((r) => all.push({ v, r:resultView(r), t: deadlineDate(T.date, r.deadline) })));
   const upcoming = all.filter((x) => x.t > now && matchFilter(x.r, false)).sort((a, b) => a.t - b.t);
   const row = ({ v, r, t }, showVenue) => {
     const done = t <= now;
     const soon = !done && t - now < 30 * 60e3;
     const age = staleRace(r,now);
-    const pk = r.hold
+    const pk = r.cancelled ? "レース中止" : r.noPublic
+      ? (r.result.published.state === "held" ? "公開時は保留" : "公開未確認")
+      : r.hold
       ? '<span class="tag hold">予想保留</span> <span class="sub">選手交代</span>'
       : MODE !== "hit" ? valueLabel(r, done) : hitLabel(r);
     return `<a class="race-row ${showVenue ? "wide" : ""} ${done ? "done" : ""} ${soon ? "soon" : ""}" href="#/race/${v.jcd}/${r.rno}">
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}${r.program_deadline && r.program_deadline !== r.deadline ? '<br><span class="tag hold">変更</span>' : ""}</span>
       <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${confidence(r)}${pk}</span>
-      <span class="res">${done ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
+      <span class="res">${done && !r.cancelled ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
       ${age ? `<span class="tag hold age">${age}</span>` : ""}
     </a>`;
   };
@@ -286,7 +338,7 @@ function hitLabel(r) {
   const prediction = r.live ? r.pred_live : r.pred_pre;
   const steady = (prediction?.tri_v1 || prediction?.tri_risk)?.risk === "high" ? '<span class="tag hold">3連単 波乱注意</span> ' : isSteady(r) ? '<span class="tag steady">堅実</span> ' : "";
   if (!top) return steady + "3連単なし";
-  return `${steady}${r.live ? '<span class="tag live">直前</span> ' : ""}最有力 ${combo(top.combo)} <span class="sub">${pct(top.p)}</span>`;
+  return `${steady}${r.live ? '<span class="tag live">直前</span> ' : ""}<span class="race-pick">最有力 ${combo(top.combo)} ${top.p == null ? "" : `<span class="sub">${pct(top.p)}</span>`}</span>`;
 }
 // 一覧の1行に出す予想（期待値重視）: 期待値が一番高い買い目、無ければ見送り
 function valueLabel(r, done = false) {
@@ -295,7 +347,7 @@ function valueLabel(r, done = false) {
   if (!vp) return `<span class="sub">${done ? "期待値の記録なし" : r.live ? "オッズ未取得" : "直前オッズ待ち"}</span>`;
   const best = bestValue(vp);
   if (!best) return '<span class="tag skip">妙味なし（見送り）</span>';
-  return `<span class="tag ev">${MODE === "return" ? "補正後" : "期待値"}${evPct(best.ev)}</span> ${BET_NAMES[best.bt]} ${combo(best.combo)}`;
+  return `<span class="tag ev">${MODE === "return" ? "補正後" : "期待値"}${evPct(best.ev)}</span> <span class="race-pick">${BET_NAMES[best.bt]} ${combo(best.combo)}</span>`;
 }
 
 // ---------------------------------------------------------------- レース詳細
@@ -464,7 +516,7 @@ function insideStats(days) {
 function renderRace(jcd, rno) {
   setNav("");
   const v = TODAY && TODAY.venues.find((x) => x.jcd === +jcd);
-  const r = v && v.races.find((x) => x.rno === +rno);
+  const r = resultView(v && v.races.find((x) => x.rno === +rno));
   if (!r) { $app.innerHTML = `<div class="empty">レースが見つかりません</div>`; return; }
   const now = Date.now();
   const next = [];
@@ -482,11 +534,16 @@ function renderRace(jcd, rno) {
         return `<a href="#/race/${v.jcd}/${x.rno}" class="${x.rno === r.rno ? "on" : ""} ${xd ? "done" : ""} ${x.live ? "lv" : ""}">${x.rno}R</a>`;
       }).join("")}</div>`
     : "";
+  const nav = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}`;
+  if (r.cancelled || r.noPublic || r.result?.published?.state === "snapshot") {
+    $app.innerHTML = nav + archivedResult(v,r);
+    return;
+  }
   const boats = [...r.boats].sort((a, b) => a.waku - b.waku);
   const maxP = Math.max(...boats.map((b) => b.p));
   const w = r.weather;
   const age = staleRace(r,now);
-  let h = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
+  let h = nav + `
   <div class="card"><div class="venue-h"><span class="name">${esc(v.name)} ${r.rno}R</span>
     ${confidence(r)}<span class="tag">${esc(r.race_name)}</span><span class="tag">${r.distance}m</span>
     ${r.fixed_course ? '<span class="tag">進入固定</span>' : ""}
@@ -500,7 +557,7 @@ function renderRace(jcd, rno) {
     ${r.live_update_failed && !r.hold ? `<div class="banner warn">直前情報を更新できませんでした。${r.live ? "前回の直前予想" : "朝の予想"}を表示しています。欠場や選手交代にご注意ください。</div>` : ""}
     ${learningInfo((r.live ? r.pred_live : r.pred_pre)?.learning)}
     ${r.hold ? `<div class="banner warn" style="margin-top:6px">${esc(r.hold.reason || HOLD_MSG)}</div>` : ""}
-    ${r.result ? `<div style="margin-top:6px">結果 ${combo(r.result.order)} ${r.result.trifecta_yen ? `3連単 ${r.result.trifecta_yen.toLocaleString()}円` : ""} ${esc(r.result.note || "")}</div>` : ""}
+    ${r.result ? `<div style="margin-top:6px">結果 ${combo(r.result.order)} ${r.result.trifecta_yen ? `3連単 ${r.result.trifecta_yen.toLocaleString()}円` : ""} ${esc(r.result.note || "")}<div class="sub">${receiptLabel(r)}</div></div>` : ""}
   </div>
   <div class="card"><table class="boats"><thead><tr>
     <th>枠</th><th>選手</th><th class="num">勝率<br>全国/当地</th><th class="num hide-s">モーター</th><th class="num">展示</th><th>1着確率</th>
@@ -604,7 +661,7 @@ function valueSection(r) {
   };
   const best = bestValue(vp);
   return `<h2>${title}の買い目${best ? `（最大 ${adjusted ? "補正後の" : ""}期待値${evPct(best.ev)}）` : "（すべて見送り）"}</h2>
-    <div class="sub" style="padding:0 4px 6px">オッズ ${esc(r.odds_updated || "-")} 時点（${fmtTime(r.odds_at)} 取得）。オッズは締切まで変わります。</div>
+    <div class="sub" style="padding:0 4px 6px">オッズ ${r.odds_updated ? esc(r.odds_updated)+" 時点・" : ""}${fmtTime(r.odds_at)} 取得。オッズは締切まで変わります。</div>
     ${adjusted ? '<div class="card sub">試験運用中。取得オッズ → 補正後の想定オッズ、予測確率、補正後の期待値を表示します。実際の回収率は保証されません。</div>' : ""}
     <div class="picks">${card("win")}${card("place")}${card("exacta")}${card("quinella")}</div>
     <div class="picks" style="margin-top:8px">${card("trifecta")}
@@ -756,25 +813,71 @@ function block(title, days) {
 }
 
 let view = 0, comparisonData = null;
+let statsSnapshot = null, statsWarning = "", statsRequest = null, lastStatsRequest = 0;
+
+// 月ごとの版が一致すれば読み直すのは集計用の index だけ。旧 index は毎回確認する。
+async function historyMonth(idx, month, source) {
+  const version = idx.month_versions?.[month];
+  if (version && statsSnapshot?.versions?.[month] === version) return statsSnapshot.months.get(month);
+  const data = await getJSON(`data/history/${month}.json`, source);
+  if (data?.month !== month || !data.days) throw new Error("Invalid history month");
+  return data;
+}
+
+function displayStats(html) {
+  // 定期更新で開いた詳細や比較中の方式・期間が元に戻らないようにする。
+  const all = selector => Array.from($app.querySelectorAll?.(selector) || []);
+  const key = el => el.querySelector("summary").textContent.split("　")[0];
+  const panels = all("details");
+  const selections = all("select").map(el => el.value);
+  $app.innerHTML = html;
+  all("select").forEach((el,i) => {
+    if (selections[i] && [...el.options].some(opt => opt.value === selections[i])) {
+      el.value = selections[i];
+      el.dispatchEvent(new Event("change", {bubbles:true}));
+    }
+  });
+  all("details").forEach((el,i) => {
+    if (panels[i]?.open && key(panels[i]) === key(el)) el.open = true;
+  });
+}
+
 async function renderStats() {
+  if (statsRequest === view) return;
   const id = ++view;
+  statsRequest = id;
+  lastStatsRequest = Date.now();
   setNav("stats");
-  $app.innerHTML = '<div class="empty">読み込み中…</div>';
+  const current = renderedPage === "stats";
+  if (!current) $app.innerHTML = '<div class="empty">読み込み中…</div>';
   const source = {};
   try {
     const idx = await getJSON("data/history/index.json", source);
     if (id !== view) return;
     if (!Array.isArray(idx.months)) throw new Error("Invalid history index");
-    const months = await Promise.all(idx.months.map(m => getJSON(`data/history/${m}.json`, source)));
+    if (olderData(idx, statsSnapshot)) throw new Error("Older history index");
+    const months = await Promise.all(idx.months.map(m => historyMonth(idx, m, source)));
     if (id !== view) return;
     comparisonData = idx.return_validation?.portfolios;
     const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
-    $app.innerHTML = notice + (months.length ? statsHTML(months, idx.return_validation, idx.delivery)
-      : deliveryCard([],idx.delivery) + '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
+    displayStats(notice + (months.length ? statsHTML(months, idx.return_validation, idx.delivery, idx.pending)
+      : pendingCard(idx.pending) + deliveryCard([],idx.delivery) + '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>'));
+    statsSnapshot = {updated_at:idx.updated_at, versions:source.cached ? null : idx.month_versions,
+      months:new Map(months.map(m => [m.month,m]))};
+    renderedPage = "stats";
+    statsWarning = source.cached ? "保存済みの成績を表示中" : "";
   } catch {
     if (id !== view) return;
-    $app.innerHTML = '<div class="empty" role="alert">成績を読み込めませんでした。<br><button id="retry">もう一度読み込む</button></div>';
-    document.getElementById("retry").onclick = renderStats;
+    statsWarning = current ? "更新失敗。前回の成績を表示中" : "成績を読み込めませんでした";
+    if (!current) {
+      $app.innerHTML = '<div class="empty" role="alert">成績を読み込めませんでした。<br><button id="retry">もう一度読み込む</button></div>';
+      document.getElementById("retry").onclick = renderStats;
+    }
+  } finally {
+    if (id === view) {
+      statsRequest = null;
+      showFreshness();
+    }
   }
 }
 
@@ -798,18 +901,20 @@ function accuracyTable(headers, rows) {
     <tbody>${rows.map(row=>`<tr>${row.map((v,i)=>`<td class="${i?"num":""}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
-function orderTable(groups) {
-  const names = {value:"期待値重視", current:"現在", second:"2着補正", third:"3着補正", both:"両方"};
+function orderTable(groups, legacy = false) {
+  const names = {value:"期待値重視", current:legacy ? "オッズ取得時" : "最終公開", second:"2着補正", third:"3着補正", both:"両方"};
   const rows = Object.entries(groups).map(([key,[a,b,c,h,n,y]])=>
     [names[key],a,b,c,h,pct(h/(a+b+c+h)),reviewRate(n?y/n:null)]);
   if (!rows.length) return "";
-  return `<details><summary>3連単はどの着順で外れたか</summary>
+  return `<details><summary>3連単はどの着順で外れたか${legacy ? "（旧集計）" : ""}</summary>
+    ${legacy ? '<p class="sub">旧集計はオッズ取得時の候補です。最終公開版と異なる場合があります。</p>' : ""}
     <p class="sub">1着から順に照合し、候補から正解が初めて消えた着順ごとにレース数を集計します。${groups.value?"再計算は当時の期待値重視の候補（最大6点）を使用。":"公開版は1着の分布を固定し、2連単・3連単の市場支持率を使った追加補正を各6点で比較。"}各100円換算。</p>
     ${accuracyTable(["方式","1着","2着","3着","的中","的中率","回収率"],rows)}</details>`;
 }
 
 function accuracyPeriod(d) {
-  const orders = orderTable(d.orders);
+  const orders = orderTable(d.orders) + orderTable(d.legacy_orders || {}, true)
+    + (d.orders_skipped ? `<p class="sub">直前予想とオッズの版が異なる${d.orders_skipped}Rは着順比較から除外しました。</p>` : "");
   const s = d.scores.all;
   if (!s) return orders || '<p class="sub">比較できる確定結果がまだありません。</p>';
   const methods = {raw:"補正なし", probability:"確率のみ", price:"倍率のみ", both:"両方"};
@@ -851,7 +956,7 @@ function accuracyPeriod(d) {
 
 function accuracyCard(data) {
   if (!data) return "";
-  const hasData = s=>s?.[30]?.races || Object.keys(s?.[30]?.orders || {}).length;
+  const hasData = s=>s?.[30]?.races || Object.keys(s?.[30]?.orders || {}).length || Object.keys(s?.[30]?.legacy_orders || {}).length || s?.[30]?.orders_skipped;
   if (!hasData(data.replay) && !hasData(data.published)) return "";
   const block = (title,source)=>`<section class="accuracy-window"><label>${title}
     <select aria-label="${title}の期間">${[30,7,3].map(n=>`<option value="${n}">直近${n}日</option>`).join("")}</select></label>
@@ -1199,11 +1304,100 @@ function liveCoverage(days, current) {
     <div class="sub">結果を取得したレースが対象。公開未確認は直前予想を作成したものの、締切前の最終公開版で確認できなかったレースです。</div>` : "";
 }
 
+function pendingCard(pending) {
+  if (!pending?.length) return "";
+  const venues = ["","桐生","戸田","江戸川","平和島","多摩川","浜名湖","蒲郡","常滑","津","三国","びわこ","住之江",
+    "尼崎","鳴門","丸亀","児島","宮島","徳山","下関","若松","芦屋","福岡","唐津","大村"];
+  return `<details class="card" open><summary>成績の照合待ち　${pending.length}日分</summary>
+    <p class="sub">照合が済むまで成績を確定せず、選手の平均ST・調子は古い日から順に反映します。</p>
+    ${pending.map(d=>`<p><strong>${esc(d.date)}</strong>　${esc(d.reason)}</p>
+      <div class="sub">${d.retry_at ? "再取得可能 "+fmtTime(d.retry_at)+" 以降　" : ""}${d.applied_through ? "選手データは"+esc(d.applied_through)+"まで反映" : ""}</div>
+      ${d.races?.length ? `<details><summary>未確認のレース　${d.races.length}R</summary>
+        ${d.races.map(x=>`<p class="sub">${esc(venues[x.jcd] || x.jcd)} ${esc(x.rno)}R　${esc(x.reason)}</p>`).join("")}</details>` : ""}`).join("")}</details>`;
+}
+
+function publicationWindows(days, current) {
+  const confirmed = days.map(d=>d.delivery?.windows).filter(x=>x?.n);
+  function table(label, groups) {
+    const n = groups.reduce((s,g)=>s+g.n,0);
+    if (!n) return "";
+    const rows = [5,3,1,0].map(m=>{
+      const counts = ["live","odds"].map(key=>{
+        const count = groups.reduce((s,g)=>s+g[m][key],0);
+        return pct(count/n)+"（"+count+"R）";
+      });
+      return [m ? m+"分前" : "最終",...counts];
+    });
+    return `<p class="sub">${label}・結果あり ${n}R</p>${accuracyTable(["締切","直前予想","オッズ"],rows)}`;
+  }
+  const tables = table(esc(current?.date)+" 速報",current?.windows ? [current.windows] : [])
+    + table("確定 "+confirmed.length+"日間",confirmed);
+  const codes = {held:"選手交代で保留",unconfirmed:"作成済み・締切前の公開未確認",budget:"公開を優先して延期",
+    waiting:"展示待ち",limit:"追加更新の件数上限",blocked:"取得拒否・取得停止",late:"処理中に締切",
+    incomplete:"展示情報が不完全",parse:"ページ解析失敗",fetch:"通信障害・再試行待ち",
+    prediction:"予想計算失敗",deadline:"延長時刻を再確認できず",rescheduled:"時刻変更で取得対象外",unknown:"記録なし"};
+  function issueDetails(report, dated = false) {
+    if (!report?.issues?.length) return "";
+    const issues = report.issues;
+    const byReason = new Map();
+    for (const x of issues) {
+      const name = codes[x.code] || codes.unknown;
+      if (!byReason.has(name)) byReason.set(name,[]);
+      byReason.get(name).push(esc(x.venue)+esc(x.rno)+"R"+(x.at ? "（"+fmtTime(x.at)+"）" : ""));
+    }
+    const reasons = [...byReason].sort((a,b)=>b[1].length-a[1].length).map(([name,items])=>
+      `<p><b>${esc(name)}　${items.length}R</b><br><span class="sub">${items.join("、")}</span></p>`).join("");
+    return `<details><summary>${dated ? esc(report.date)+"　" : ""}直前予想が届かなかったレース　${issues.length}R</summary>
+      <p class="sub">${esc(report.date)}の結果取得分。最後に記録した状態別に表示します。</p>${reasons}</details>`;
+  }
+  const past = days.map(d=>d.delivery).filter(d=>d?.issues?.length)
+    .sort((a,b)=>b.date.localeCompare(a.date)).slice(0,7);
+  return (tables ? `<details><summary>締切何分前に公開できたか</summary>${tables}
+    <p class="sub">各時点の最終公開版で集計。未取得と保留も分母に含みます。過去の未記録日は除きます。</p></details>` : "")
+    + issueDetails(current)
+    + (past.length ? `<details><summary>直前予想が届かなかった日（直近${past.length}日分）</summary>
+      ${past.map(d=>issueDetails(d,true)).join("")}</details>` : "");
+}
+
+function modeBudget(days) {
+  // 同じレース、同じ金額を各方式の全点に均等配分。端数は最後にだけ丸める。
+  const modes = ["hit","value","return"];
+  const totals = [];
+  for (const day of days) {
+    const item = {n:0,paid:[0,0,0]};
+    for (const race of day.list || []) {
+      const v = race.published;
+      if (!v || v.hold || !modes.every(m=>v[m])) continue;
+      const shares = modes.map(m=>{
+        let points = 0, yen = 0;
+        for (const [n,pay] of Object.values(v[m])) {points+=n; yen+=pay;}
+        return points ? yen/(100*points) : null;
+      });
+      if (shares.some(x=>x == null || !Number.isFinite(x))) continue;
+      shares.forEach((share,i)=>item.paid[i]+=1000*share);
+      item.n++;
+    }
+    if (item.n) totals.push(item);
+  }
+  const n = totals.reduce((s,d)=>s+d.n,0);
+  if (!n) return "";
+  const rows = ["的中重視","期待値重視","回収率重視"].map((name,i)=>{
+    const paid = totals.reduce((s,d)=>s+d.paid[i],0);
+    const rates = totals.length>1 ? totals.map(d=>(paid-d.paid[i])/(1000*(n-d.n))) : [];
+    return [name,money(Math.round(paid-1000*n)),pct(paid/(1000*n)),
+      rates.length ? pct(Math.min(...rates))+"〜"+pct(Math.max(...rates)) : "－"];
+  });
+  return `<details class="mode-budget"><summary>同じ予算での収支比較　${n}R</summary>
+    <p class="sub">締切前の公開版で3方式とも買い目がある${totals.length}日間。1Rあたり各方式1,000円、合計${(n*1000).toLocaleString()}円ずつで比較します。</p>
+    ${accuracyTable(["方式","収支","回収率","1日除外"],rows)}
+    <p class="sub">全券種の各点に均等配分した仮想計算です。100円未満の端数を含み、実際の購入額とは異なります。見送り・保留を除外。1日除外は各日を順に外した最低〜最高の回収率です。</p></details>`;
+}
+
 function deliveryCard(days, current) {
   const recorded = days.filter(d => d.published);
   const info = current?.attempts ? `<div class="sub">${esc(current.date)} 前回までの更新処理の公開成功率 ${pct(current.successes/current.attempts)}（${current.successes}/${current.attempts}回）。開始から公開まで平均 ${current.average == null ? "－" : current.average+"秒"}。最終成功 ${fmtTime(current.last)}</div>` : "";
   const delay = current?.quotes ? `<div class="sub">オッズ取得から初回公開まで平均 ${current.odds_delay}秒。公開した${current.quotes}件のうち締切前は${current.on_time}件。</div>` : "";
-  if (!recorded.length && !info) return "";
+  if (!recorded.length && !info && !current?.windows) return "";
   const modes = [["hit","的中重視"],["value","期待値重視"],["return","回収率重視"]];
   const totals = modes.map(([key,label]) => {
     const agg = zero();
@@ -1212,6 +1406,8 @@ function deliveryCard(days, current) {
   });
   return `<div class="card"><h3>締切前に公開できた予想</h3>${info}${delay}
     ${liveCoverage(recorded, current)}
+    ${publicationWindows(recorded, current)}
+    ${modeBudget(recorded)}
     ${recorded.length ? `<div class="sub">公開記録のある${recorded.length}日間・各100円換算<br>${totals.map(([label,a]) => totalReturn(label,a)).join("<br>")}</div>
     <table class="stats">${head()}<tbody>${totals.map(([label,a]) => row(label,a,true)).join("")}</tbody></table>` : '<div class="sub">公開後、翌日の結果照合から集計します。</div>'}
     <div class="sub">締切より前にGitHub Pagesの公開成功を確認した最後の版で集計。未公開・保留は除外します。端末への到着時刻とは異なります。</div></div>`;
@@ -1234,19 +1430,20 @@ function pollingInterval(now) {
   const [name,j,rno] = page();
   const near = name !== "stats" && !TODAY?.stale && TODAY?.venues.some(v =>
     (name !== "race" || v.jcd === +j) && v.races.some(r => {
-      if (r.result || (name === "race" && r.rno !== +rno)) return false;
+      if (r.cancelled || r.result || (name === "race" && r.rno !== +rno)) return false;
       const remaining = deadlineDate(TODAY.date,r.deadline) - now;
       return remaining > 0 && remaining <= 10*60000;
     }));
   return near ? 30000 : 300000;
 }
 
-function statsHTML(months, report, delivery) {
+function statsHTML(months, report, delivery, pending) {
   const days = {};
   months.forEach((M) => Object.assign(days, M.days));
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
+  h += pendingCard(pending);
   h += triStats(all);
   h += winBlendStats(all);
   h += insideStats(all);
@@ -1274,6 +1471,14 @@ function statsHTML(months, report, delivery) {
 let warning = "", loading = false, lastRequest = 0, renderedPage = "";
 function showFreshness() {
   const el = document.getElementById("updated");
+  if (page()[0] === "stats") {
+    const stamp = statsSnapshot?.updated_at;
+    const late = stamp && Date.now() - Date.parse(stamp) > 40 * 60e3;
+    const msg = statsWarning || (late ? "成績の更新から40分以上経過" : "");
+    el.textContent = [msg, `成績の更新 ${fmtTime(stamp)}`].filter(Boolean).join("　");
+    el.classList.toggle("warn", !!msg);
+    return;
+  }
   const ok = TODAY?.fetched_at || TODAY?.updated_at;
   const tried = TODAY?.attempted_at;
   const late = ok && Date.now() - Date.parse(ok) > 40 * 60e3;
@@ -1297,6 +1502,15 @@ function renderToday() {
   for (const panel of panels()) if (opened.has(label(panel))) panel.open = true;
 }
 
+// 一部の取得に失敗しても成功した場の締切は更新される。成功時刻より試行時刻を優先。
+function olderData(next, previous) {
+  if (!previous) return false;
+  const stamp = d => Date.parse(d.attempted_at || d.fetched_at || d.updated_at);
+  const old = stamp(previous);
+  return (next.target_date || next.date) < (previous.target_date || previous.date)
+    || (Number.isFinite(old) && !(stamp(next) >= old));
+}
+
 async function load() {
   if (loading) return;
   loading = true;
@@ -1305,8 +1519,13 @@ async function load() {
   try {
     const data = await getJSON("data/today.json", source);
     if (!Array.isArray(data?.venues)) throw new Error("Invalid races");
-    TODAY = data;
-    warning = source.cached ? "通信できないため保存済みデータを表示中" : "";
+    if (olderData(data, TODAY)) {
+      warning = "古い更新を受信したため前回のデータを表示中";
+    } else {
+      TODAY = data;
+      warning = source.older ? "古い更新を受信したため新しい保存済みデータを表示中"
+        : source.cached ? "通信できないため保存済みデータを表示中" : "";
+    }
   } catch {
     warning = TODAY ? "取得失敗。前回のデータを表示中" : "データを読み込めませんでした";
   } finally {
@@ -1328,8 +1547,12 @@ async function reloadNow(btn) {
 
 function route() {
   ++view;
+  showFreshness();
   if (page()[0] === "stats") renderStats();
-  else renderToday();
+  else {
+    renderToday();
+    if (!TODAY || Date.now()-lastRequest >= pollingInterval(Date.now())) load();
+  }
   window.scrollTo(0, 0);
 }
 
@@ -1360,7 +1583,9 @@ $app.addEventListener("click", (e) => {
 const $reload = document.getElementById("reload");  // 古い index.html が残っていても動くように
 if ($reload) $reload.addEventListener("click", () => reloadNow($reload));
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
+  if (document.visibilityState !== "visible") return;
+  if (page()[0] === "stats") renderStats();
+  else {
     renderToday();
     load();
   }
@@ -1369,8 +1594,10 @@ setInterval(() => {
   const now = Date.now();
   if (document.visibilityState !== "visible") return;
   const interval = pollingInterval(now);
-  if (interval === 30000 || now-lastRequest >= interval-500) load();
+  if (page()[0] === "stats") {
+    if (now-lastStatsRequest >= interval-500) renderStats();
+  } else if (interval === 30000 || now-lastRequest >= interval-500) load();
 }, 30000);
 setTimeout(tick, 60000 - Date.now() % 60000);
 if (page()[0] === "stats") renderStats();
-load();
+else load();
