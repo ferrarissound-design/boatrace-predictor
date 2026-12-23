@@ -70,14 +70,15 @@ def compare(races, entries, split="2025-12-05", rounds=80):
                dict(third, weights=third["weights"] + [0., 1.]))
     variants = dict(base=(z, None, second, third, old), first=(z, None, second, third, new),
                     places=(*updated, old), both=(*updated, new))
-    n, days, metrics, diff = evaluate_variants(races, rows, order, variants)
+    n, days, metrics, diff, matched = evaluate_variants(races, rows, order, variants, return_mask=True)
     result = {}
-    y = order[:, 0]
+    y = order[matched, 0]
+    old, new = old[matched], new[matched]
     for label, p in (("base", old), ("first", new)):
         result[label] = dict(hits=int((p.argmax(1) == y).sum()),
                              loss=float(-np.log(p[np.arange(len(y)), y]).mean()))
     deltas = (new.argmax(1) == y).astype(int) - (old.argmax(1) == y).astype(int)
-    g = pd.DataFrame(dict(day=rows.date.to_numpy()[::6], delta=deltas)).groupby("day").delta
+    g = pd.DataFrame(dict(day=rows.date.to_numpy()[::6][matched], delta=deltas)).groupby("day").delta
     result["delta_ci95"] = interval(g.agg(["count", "sum"]).T.to_dict("list"))
     return dict(train=[tr.date.min(), tr.date.max()], valid=[va.date.min(), va.date.max()],
                 rounds=rounds, first_races=len(y), first=result, races=n, days=days, metrics=metrics,

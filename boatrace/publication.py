@@ -5,7 +5,7 @@ import math
 import os
 
 from . import audit
-from .config import DATA, JST
+from .config import DATA, JST, VENUES
 
 
 def load(data, day):
@@ -52,7 +52,7 @@ def stats(data, day):
                 last=successes[-1]["at"] if successes else None)
 
 
-def coverage(batch, releases, finished):
+def coverage(batch, releases, finished, *, issues=None):
     """結果のあるレースを、締切前の最終公開版と手元の直前予想で分類する。"""
     counts = dict(published=0, unconfirmed=0, missing=0, held=0)
     races = {(r["jcd"], r["rno"]): r for r in batch["races"] if r.get("deadline")}
@@ -62,13 +62,20 @@ def coverage(batch, releases, finished):
         shown = releases[key][2] if key in releases else {}
         if shown.get("live") and not shown.get("hold"):
             counts["published"] += 1
-        elif shown.get("hold") or race.get("hold"):
+            continue
+        check = race.get("live_check") or {}
+        if shown.get("hold") or race.get("hold"):
+            code = "held"
             counts["held"] += 1
         elif (race.get("live") and race.get("live_at") and
               dt.datetime.fromisoformat(race["live_at"]) < audit.deadline(batch["date"], race["deadline"])):
+            code = "unconfirmed"
             counts["unconfirmed"] += 1
         else:
+            code = check.get("code", "unknown")
             counts["missing"] += 1
+        if issues is not None:
+            issues.append(dict(venue=VENUES.get(key[0], str(key[0])), rno=key[1], code=code, at=check.get("at")))
     return counts
 
 

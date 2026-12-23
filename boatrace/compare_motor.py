@@ -106,14 +106,15 @@ def fit_variants(entries, split, kind, hist, table):
 def compare(races, entries, split, kind, hist, table):
     rows, order, variants, names, coefs = fit_variants(entries, split, kind, hist, table)
     old, new = variants["base"][-1], variants["both"][-1]
-    n, days, metrics, diff = evaluate_variants(races, rows, order, variants)
-    y = order[:, 0]
+    n, days, metrics, diff, matched = evaluate_variants(races, rows, order, variants, return_mask=True)
+    y = order[matched, 0]
+    old, new = old[matched], new[matched]
     first_metrics = {}
     for name, p in (("base", old), ("new", new)):
         first_metrics[name] = dict(hits=int((p.argmax(1) == y).sum()),
                                    loss=float(-np.log(p[np.arange(len(y)), y]).mean()))
     delta = (new.argmax(1) == y).astype(int) - (old.argmax(1) == y)
-    by_day = pd.DataFrame(dict(day=rows.date.to_numpy()[::6], delta=delta)).groupby("day").delta
+    by_day = pd.DataFrame(dict(day=rows.date.to_numpy()[::6][matched], delta=delta)).groupby("day").delta
     return dict(races=n, days=days, first_races=len(y), first=first_metrics, metrics=metrics,
                 first_ci=interval(by_day.agg(["count", "sum"]).T.to_dict("list")),
                 vs_base={k: diff("base", k) for k in variants if k != "base"},

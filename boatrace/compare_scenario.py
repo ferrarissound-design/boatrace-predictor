@@ -58,17 +58,17 @@ def compare(races, entries, split):
     mix, bonus = scenario.ensemble(win, joint, model)
     variants = dict(current=base["both"], blend=(z, None, second, third, mix),
                     scenario=(z, None, dict(second, scenario=bonus), third, mix))
-    n, days, metrics, diff = evaluate_variants(races, rows, order, variants)
+    n, days, metrics, diff, matched = evaluate_variants(races, rows, order, variants, return_mask=True)
+    y = order[matched, 0]
     for name, variant in variants.items():
-        p = variant[-1]
-        metrics[name].update(first_hits=int((p.argmax(1) == order[:, 0]).sum()),
-                             first_loss=loss(p, order[:, 0]))
-    method = labels(races, rows)
+        p = variant[-1][matched]
+        metrics[name].update(first_hits=int((p.argmax(1) == y).sum()), first_loss=loss(p, y))
+    method = labels(races, rows)[matched]
     prior = np.broadcast_to(counts / counts.sum(), (len(method), len(counts)))
-    prob = joint.sum(axis=1)
+    prob = joint[matched].sum(axis=1)
     a, b = metrics["current"], metrics["scenario"]
     return dict(training=model["training"], validation=[rows.date.min(), rows.date.max()],
-                days=days, races=n, first_races=len(rows)//6, metrics=metrics,
+                days=days, races=n, first_races=n, metrics=metrics,
                 method=dict(prior_loss=loss(prior, method), loss=loss(prob, method),
                             hits=int((prob.argmax(1) == method).sum()),
                             counts=np.bincount(method, minlength=5).tolist()),

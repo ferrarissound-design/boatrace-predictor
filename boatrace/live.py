@@ -211,6 +211,8 @@ def parse_pay(s: str) -> dict:
             pop=int(pop) if pop.isdigit() else None,
             note=None if pop.isdigit() else (pop or None),
         )
+        if not nums and any(re.fullmatch(r"(?:レース|開催|競走)?中止|打ち?切り?", re.sub(r"\s+", "", t)) for t in texts):
+            res[key]["cancelled"] = True
     grades = {}
     heads = re.findall(r'table1_areaType ([^"]*)"></p>.*?text_place1_(\d\d)\.png', s, re.S)
     for cls, jcd in heads:

@@ -85,9 +85,9 @@ def compare(kind, old, new, races, va, history, first, pm, table, motor_params):
             second = dict(second, weights=second["weights"] + w[1])
             third = dict(third, weights=third["weights"] + w[2])
         variants[name] = (augmented, None, second, third, softmax(win + mx @ w[0], axis=1))
-    n, days, metrics, _ = evaluate_variants(races, rows, order, variants)
+    n, days, metrics, _, matched = evaluate_variants(races, rows, order, variants, return_mask=True)
     for key, variant in variants.items():
-        metrics[key]["first_hits"] = int((variant[-1].argmax(axis=1) == order[:, 0]).sum())
+        metrics[key]["first_hits"] = int((variant[-1][matched].argmax(axis=1) == order[matched, 0]).sum())
     return dict(validation=[va.date.min(), va.date.max()], races=n, days=days,
                 metrics=metrics, accepted=accept(n, metrics))
 

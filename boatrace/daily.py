@@ -17,6 +17,7 @@
 """
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -24,8 +25,9 @@ import sys
 import traceback
 from contextlib import nullcontext
 
-from . import accuracy, audit, http, inside, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue, win_blend
+from . import accuracy, audit, delivery as delivery_report, http, inside, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue, win_blend
 from .config import CACHE, DATA, JST, VENUES, WORK
+from .delivery import quick_hits
 from .download import lzh_path, read_text
 from .morning import add_results
 from .features import update_form_ema, update_st_ema
@@ -259,6 +261,9 @@ def live_value(T: dict, v: dict, r: dict, res: dict, pred: Predictor, dl: dt.dat
         od = live.odds(T["date"], v["jcd"], r["rno"])
     except live.OddsClosed:
         return None, None
+    except http.BudgetExpired as e:
+        warnings.append(f"オッズ {v['name']}{r['rno']}R は次回に延期: {e}")
+        return None, None
     except Exception as e:
         _odds_fail += 1
         warnings.append(f"オッズ {v['name']}{r['rno']}R: {e}（直前予想は続行）"
@@ -314,7 +319,7 @@ def live_targets(T, visited):
     return sorted(
         ((deadline_of(T["date"], r["deadline"]), bool(r.get("odds_at")), v["jcd"], r["rno"], v, r)
          for v in T["venues"] for r in v["races"]
-         if not r.get("result") and (v["jcd"], r["rno"]) not in visited),
+         if not r.get("result") and not r.get("cancelled") and (v["jcd"], r["rno"]) not in visited),
         key=lambda x: x[:4], reverse=True,
     )
 
@@ -337,6 +342,11 @@ def pop_live_target(targets, now):
 def publication_budget(publish_by):
     """後続の展示・出走表の再取得でも先に作った予想の公開時間を守る。"""
     return http.time_budget((publish_by - clock()).total_seconds()) if publish_by else nullcontext()
+
+
+def live_check(race, code):
+    # 原因を推測せず、最後に観測した状態を記録。予想の監査対象には含めない。
+    race["live_check"] = dict(code=code, at=iso(clock()))
 
 
 def refresh_live(T: dict, pred: Predictor):
@@ -368,12 +378,20 @@ def refresh_live(T: dict, pred: Predictor):
     while targets:
         # 次の場の展示・オッズを待つ間に、取得済みの直前予想の公開が遅れるのを防ぐ。
         if publish_by and clock() >= publish_by:
+            now = clock()
+            for deadline, _, _, _, _, race in targets:
+                if now < deadline <= now + RUSH_BEFORE and not race.get("live"):
+                    live_check(race, "budget")
             break
         dl, _, _, _, v, r = pop_live_target(targets, clock())
         if not (dl - LIVE_BEFORE <= clock() < dl):
             continue
         if rush:
-            if attempts >= 4 or dl - clock() > RUSH_BEFORE:
+            if dl - clock() > RUSH_BEFORE:
+                continue
+            if attempts >= 4:
+                if not r.get("live"):
+                    live_check(r, "limit")
                 continue
             # 展示だけ成功しオッズが欠けた場合は、追加回の4レース枠内で早めに再試行する。
             complete = r.get("odds_at") and r.get("live_at") and r["odds_at"] >= r["live_at"]
@@ -382,13 +400,20 @@ def refresh_live(T: dict, pred: Predictor):
                 continue
             attempts += 1
         if denied >= 2:
+            live_check(r, "blocked")
             r["live_update_failed"] = True
             continue
         visited.add((v["jcd"], r["rno"]))
         try:
             with publication_budget(publish_by):
                 info = live.beforeinfo(T["date"], v["jcd"], r["rno"])
+        except http.BudgetExpired:
+            live_check(r, "budget")
+            # 既存の公開版を優先。実際の拒否・障害は下のエラー処理を通す。
+            continue
         except Exception as e:
+            live_check(r, "blocked" if isinstance(e, http.Forbidden) else
+                       "parse" if isinstance(e, live.ParseError) else "fetch")
             r["live_update_failed"] = True
             errors.append(f"直前情報 {v['name']}{r['rno']}R: {e}")
             denied = denied + 1 if isinstance(e, http.Forbidden) else 0
@@ -403,11 +428,14 @@ def refresh_live(T: dict, pred: Predictor):
             targets = live_targets(T, visited)
             dl = deadline_of(T["date"], r["deadline"])
         if fetched >= dl or dl - fetched > LIVE_BEFORE:
+            live_check(r, "late" if fetched >= dl else "rescheduled")
             continue
         if not info["ready"]:
+            live_check(r, "waiting" if len(info.get("boats", {})) == 6 else "incomplete")
             continue
         if (r.get("program_deadline") and fetched >= deadline_of(T["date"], r["program_deadline"])
                 and times.get(r["rno"]) != r["deadline"]):
+            live_check(r, "deadline")
             r["live_update_failed"] = True
             warnings.append(f"{v['name']}{r['rno']}R の延長後の締切を再確認できません")
             continue
@@ -421,6 +449,7 @@ def refresh_live(T: dict, pred: Predictor):
                     card = live.racelist(T["date"], v["jcd"], r["rno"])
                 fetched = clock()
                 if fetched >= dl:
+                    live_check(r, "late")
                     continue
                 for w in subs:
                     nb = card.get(w)
@@ -431,7 +460,9 @@ def refresh_live(T: dict, pred: Predictor):
                         raise ValueError(f"枠{w}の交代後の選手の項目が無い: {missing}")
             except Exception as e:
                 if clock() >= dl:
+                    live_check(r, "late")
                     continue
+                live_check(r, "held")
                 warnings.append(f"選手交代 {v['name']}{r['rno']}R 枠{subs}: 交代後の情報を取得できず保留: {e}")
                 r.pop("odds_history", None)
                 r.pop("drop_risk", None)
@@ -472,10 +503,12 @@ def refresh_live(T: dict, pred: Predictor):
         try:
             res = pred.race(racing, v["jcd"], "live", weather=info["weather"])
         except Exception as e:
+            live_check(r, "prediction")
             r["live_update_failed"] = True
             errors.append(f"直前予想 {v['name']}{r['rno']}R: {e}")
             continue
         if clock() >= dl:
+            live_check(r, "late")
             continue
         changed = subs or any(bool(b.get("scratched")) != used[b["waku"]]["scratched"]
                               for b in r["boats"])
@@ -532,6 +565,7 @@ def refresh_live(T: dict, pred: Predictor):
         uncertainty = audit.uncertainty(res["p"], refs + ([wind["p"]] if wind and wind.get("p") else []))
         plan = (trifecta.forecast(res["picks"]["trifecta"], res["p"], uncertainty, tri_methods[v["jcd"]])
                 if od is not None else None)
+        live_check(r, "ready")
         r.pop("live_update_failed", None)
         r["boats"] = boats
         r.update(live=True, live_at=iso(fetched), weather=info["weather"], picks=res["picks"],
@@ -550,22 +584,10 @@ def refresh_live(T: dict, pred: Predictor):
 
 
 # ------------------------------------------------------------- 当日の結果
-def quick_hits(picks: dict, order: str) -> dict:
-    o = order.split("-")
-    srt = lambda s: "-".join(sorted(s.split("-")))
-    return dict(
-        win=any(p["combo"] == o[0] for p in picks["win"]),
-        place=any(p["combo"] in o[:2] for p in picks["place"]),
-        exacta=any(p["combo"] == "-".join(o[:2]) for p in picks["exacta"]),
-        quinella=any(srt(p["combo"]) == srt("-".join(o[:2])) for p in picks["quinella"]),
-        trifecta=any(p["combo"] == order for p in picks["trifecta"]),
-    )
-
-
 def refresh_results(T: dict):
     now = clock()
     pend = [(v, r) for v in T["venues"] for r in v["races"]
-            if r["result"] is None and deadline_of(T["date"], r["deadline"]) < now]
+            if r["result"] is None and not r.get("cancelled") and deadline_of(T["date"], r["deadline"]) < now]
     if not pend:
         return
     try:
@@ -575,6 +597,9 @@ def refresh_results(T: dict):
         return
     for v, r in pend:
         x = p["results"].get((v["jcd"], r["rno"]))
+        if x and x.get("cancelled"):
+            r["cancelled"] = True
+            continue
         if x and x["order"]:
             r["result"] = dict(order=x["order"], trifecta_yen=x["yen"], pop=x["pop"], note=x["note"],
                                hits=quick_hits(r["picks"], x["order"]),
@@ -610,7 +635,8 @@ def compact(T: dict) -> dict:
             vp = _value_of(r)
             plv = r.get("pred_live") or {}
             races.append(dict(jcd=v["jcd"], rno=r["rno"], deadline=r.get("deadline"),
-                              hold=bool(r.get("hold")),
+                              hold=bool(r.get("hold")), cancelled=bool(r.get("cancelled")),
+                              live_check=r.get("live_check"),
                               pre=_combos(pre), live=_combos(lv), value=_combos(vp),
                               pre_p=(r.get("pred_pre") or {}).get("p"), live_model=plv.get("model"),
                               uncertainty=(plv or r.get("pred_pre") or {}).get("uncertainty"),
@@ -687,7 +713,8 @@ def _score_public(day, rec, release, pay, ref):
         vp = _value_results(version["value_picks"], pay, ref)
         rec["published_trial"] = monitor.score(trial, vp)
         if trial.get("accuracy_v1"):
-            accuracy.published(day.setdefault("accuracy_v1", {}), trial["accuracy_v1"], vp, pay, ref)
+            accuracy.published(day.setdefault("accuracy_v1", {}), trial["accuracy_v1"], vp, pay, ref,
+                               version=version)
         if trial.get("portfolios_v1"):
             choices = trial["portfolios_v1"]
             rec["portfolios_v1"] = portfolios.score_saved(choices, vp)
@@ -696,22 +723,73 @@ def _score_public(day, rec, release, pay, ref):
                 rec["study_v1"] = safety.differences(choices, trial["quinella_v1"], amounts)
 
 
-def settle_day(P: dict) -> bool:
+def settle_day(P: dict, status=None) -> bool:
+    from . import settlement
+    from .download import retry_pending_result
+    from .parse import cancelled_k
+
     d = dt.date.fromisoformat(P["date"])
-    tk = read_text("K", d)
-    if tk is None:
+    path = lzh_path("K", d)
+    invalid = path.with_suffix(".lzh.invalid")
+    retry = path.with_suffix(".retry.json")
+
+    def schedule_retry(item):
+        item["retry_at"] = iso(clock() + settlement.RETRY)
+        jsave(retry, dict(after=item["retry_at"], status=item))
+
+    def defer(reason, issues=None, *, malformed=False):
+        item = dict(date=P["date"], reason=reason, races=issues or [])
+        if malformed and path.is_file():
+            # 壊れたKを次回も使い回したり、コース等の学習で先に読んだりしない。
+            path.replace(invalid)
+            schedule_retry(item)
+        if status is not None:
+            status.update(item)
+        errors.append(f"{P['date']} {reason}。照合を保留します")
         return False
-    races, entries = parse_k(tk, P["date"])
-    if not races or not entries:
-        errors.append(f"{P['date']} の競走成績を解析できませんでした。照合を再試行します")
+
+    cancelled = {(r["jcd"], r["rno"]) for r in P["races"] if r.get("cancelled")}
+    all_cancelled = bool(P["races"]) and all(r.get("cancelled") for r in P["races"])
+    if not all_cancelled and not path.exists() and retry.exists():
+        wait = jload(retry)
+        if clock() < dt.datetime.fromisoformat(wait["after"]):
+            if status is not None:
+                status.update(wait["status"])
+                status["retry_at"] = wait["after"]
+            return False
+    old_result = d < clock().date() - dt.timedelta(days=3)
+    try:
+        if old_result and not all_cancelled and not path.exists():
+            retry_pending_result(d)
+        tk = None if all_cancelled else read_text("K", d)
+    except Exception as exc:
+        # 取得障害は当日の番組の作成を妨げない。キャッシュがあれば解凍失敗。
+        return defer(f"競走成績を取得・解凍できません（{type(exc).__name__}）", malformed=path.exists())
+    if tk is None and not all_cancelled:
+        item = dict(date=P["date"], reason="競走成績の公開待ち", races=[])
+        if old_result:
+            schedule_retry(item)
+        if status is not None:
+            status.update(item)
         return False
+    try:
+        cancelled.update(cancelled_k(tk or "", P["date"]))
+        races, entries = parse_k(tk, P["date"]) if tk else ([], [])
+        issues = settlement.problems(P, races, entries, cancelled)
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        return defer(f"競走成績の解析失敗（{type(exc).__name__}）", malformed=True)
+    if issues or (not races and not cancelled):
+        return defer("競走成績に不足・重複があります", issues, malformed=True)
+    invalid.unlink(missing_ok=True)
+    retry.unlink(missing_ok=True)
     try:
         verified = audit.verify(DATA / "audit", P)
         timing = review.Timing()
         releases = publication.published(DATA, P, timing)
     except (ValueError, OSError, KeyError, TypeError) as exc:
-        errors.append(f"{P['date']} 予想履歴の検証失敗。照合を保留します: {exc}")
-        return False
+        return defer(f"予想履歴の検証失敗（{exc}）")
+    if not races:  # 全レースの中止が確認できた日。成績・学習には加えない。
+        return True
     pay = {(r["jcd"], r["rno"]): r["pay"] for r in races}
     methods = {(r["jcd"], r["rno"]): r.get("kimarite") for r in races}
     refund, order = {}, {}
@@ -740,7 +818,12 @@ def settle_day(P: dict) -> bool:
     if publication.load(DATA, P["date"]):
         day["published"] = {mode: _blank() for mode in ("hit", "value", "return")}
         day["delivery"] = publication.stats(DATA, P["date"])
-        day["delivery"]["coverage"] = publication.coverage(P, releases, pay)
+        issues = []
+        day["delivery"]["coverage"] = publication.coverage(P, releases, pay, issues=issues)
+        if any(r.get("live_check") for r in P["races"]):
+            day["delivery"].update(date=P["date"], issues=issues)
+        day["delivery"]["windows"] = delivery_report.windows(
+            timing, {(r["jcd"], r["rno"]) for r in P["races"]} & pay.keys())
         day["timing"] = timing.results({k: (p, refund.get(k, set())) for k, p in pay.items()})
     seen = set()
     for r in P["races"]:
@@ -984,6 +1067,7 @@ def run(now_override: dt.datetime | None = None) -> dict:
     tp = DATA / "today.json"
     T = migrate(jload(tp))
     report = None
+    pending_status = []
     try:
         if os.environ.get("GITHUB_ACTIONS") == "true":  # 手元の3年分のキャッシュは消さない
             prune_cache(now.date())
@@ -993,14 +1077,29 @@ def run(now_override: dt.datetime | None = None) -> dict:
             jsave(DATA / "pending" / f"{T['date']}.json", compact(T))
             T["archived"] = True
         # 2. 朝予想の前に前日までの成績を反映する
-        for p in sorted((DATA / "pending").glob("*.json")) if (DATA / "pending").exists() else []:
+        for p in sorted((DATA / "pending").glob("*.json")):
             P = jload(p)
             if P["date"] >= target:
                 continue
-            if settle_day(P):
+            # EMAは時系列順が必須。先に新しい日を反映すると、遅れた日が永久に抜ける。
+            if pending_status:
+                reason = f"{pending_status[0]['date']} の照合完了待ち"
+                pending_status.append(dict(date=P["date"], reason=reason, races=[]))
+                continue
+            status = {}
+            if settle_day(P, status):
                 p.unlink()
-            elif dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
-                errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
+            else:
+                pending_status.append(status)
+                if dt.date.fromisoformat(P["date"]) < now.date() - dt.timedelta(days=2):
+                    errors.append(f"{P['date']} の競走成績が2日たっても取得できない")
+        if pending_status:
+            # 反映時期が異なる場合は、両方に反映済みの最終日を表示する。
+            dates = [jload(DATA / name, {}).get("as_of")
+                     for name in ("racer_st.json", "racer_form.json")]
+            through = min((day for day in dates if day), default=None)
+            for item in pending_status:
+                item["applied_through"] = through
         pred = Predictor()
         if pred.morning:
             catch_up_courses(pred.morning.state, target)
@@ -1053,20 +1152,19 @@ def run(now_override: dt.datetime | None = None) -> dict:
     if not errors and status_of(T) in (OK, NO_RACES):
         T["fetched_at"] = iso(now)               # 最終取得成功（この実行の取得がすべて成功）
     T["updated_at"] = T.get("fetched_at")        # 旧画面との互換（データの新しさ）
-    jsave(tp, T)
-    # 成績ページ用の月一覧
-    months = sorted(p.stem for p in (DATA / "history").glob("????-??.json"))
     delivery = dict(date=target, **publication.stats(DATA, target))
-    if delivery["attempts"] and not T.get("stale") and T["status"] == OK and T.get("audit_head"):
-        finished = {(v["jcd"], r["rno"]) for v in T["venues"] for r in v["races"] if r.get("result")}
-        if finished:
-            batch = compact(T)
-            try:
-                delivery["coverage"] = publication.coverage(batch, publication.published(DATA, batch), finished)
-            except (OSError, ValueError, TypeError, KeyError) as exc:
-                warnings.append(f"直前予想の公開状況を集計できません: {exc}")
-    jsave(DATA / "history" / "index.json", dict(months=months, updated_at=iso(now), return_validation=report,
-                                              delivery=delivery))
+    if not T.get("stale") and T["status"] == OK:
+        try:
+            delivery_report.attach(T, compact(T), DATA, delivery)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            warnings.append(f"直前予想の公開状況を集計できません: {exc}")
+    jsave(tp, T)
+    # 月ごとの内容が変わった時だけ成績画面で取り直せるようにする。
+    versions = {path.stem: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted((DATA / "history").glob("????-??.json"))}
+    jsave(DATA / "history" / "index.json", dict(months=list(versions), month_versions=versions,
+                                              updated_at=iso(now), return_validation=report,
+                                              delivery=delivery, pending=pending_status))
     WORK.mkdir(exist_ok=True)
     (WORK / "errors.txt").write_text("\n".join(errors))
     return T

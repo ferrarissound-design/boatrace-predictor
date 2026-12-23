@@ -49,7 +49,7 @@ def _races_of(day: dt.date, today: dict | None) -> list[tuple[dt.datetime, bool]
     for v in today.get("venues") or []:
         for r in v.get("races") or []:
             hhmm = r.get("deadline")
-            if not hhmm or ":" not in hhmm:
+            if r.get("cancelled") or not hhmm or ":" not in hhmm:
                 continue
             try:
                 h, m = map(int, hhmm.split(":"))
@@ -105,7 +105,7 @@ def missing_quotes(day, today):
     if not _races_of(day, today):
         return set()
     missing = [r for venue in today.get("venues", []) for r in venue.get("races", [])
-               if not r.get("odds_at") and not r.get("hold") and r.get("result") is None]
+               if not r.get("cancelled") and not r.get("odds_at") and not r.get("hold") and r.get("result") is None]
     filtered = dict(today, venues=[dict(races=missing)])
     return {dl for dl, _ in _races_of(day, filtered)}
 

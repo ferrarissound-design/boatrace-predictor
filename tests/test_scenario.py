@@ -108,3 +108,26 @@ def test_recognize_official_other_methods_and_reject_missing_labels():
     assert (grouped == 4).all()
     with pytest.raises(ValueError, match="決まり手"):
         labels(races.assign(kimarite=None), rows)
+
+
+def test_scenario_comparison_uses_matched_payouts_for_all_metrics(monkeypatch):
+    from boatrace import compare_scenario as compare
+    from boatrace.compare_places import complete
+
+    races, entries = synth(days=1)
+    entries["motor_no"] = entries.waku
+    rows, order = complete(entries)
+    races["kimarite"] = "逃げ"
+    races.loc[races.index[1:], "pay"] = "{}"
+    win = .7 * np.eye(6)[order[:, 0]] + .05
+    second = dict(weights=[0.], bias=np.zeros((1, 6, 6)))
+    third = dict(weights=[0.], bias=np.zeros((2, 6, 6)))
+    variant = (np.zeros((len(order), 6, 1)), None, second, third, win)
+    monkeypatch.setattr(compare, "fit", lambda *args: (dict(training=[]), np.ones(5)))
+    monkeypatch.setattr(compare, "fit_variants", lambda *args: (rows, order, {"both":variant}, None, None))
+    monkeypatch.setattr(scenario, "forecast", lambda *args: np.full((len(order), 6, 5), 1/30))
+    monkeypatch.setattr(scenario, "ensemble", lambda *args: (win, np.zeros((len(order), 6, 6))))
+    result = compare.compare(races, entries, "2025-01-01")
+    assert result["races"] == result["first_races"] == 1
+    assert result["method"]["counts"] == [1, 0, 0, 0, 0]
+    assert all(row["first_hits"] == 1 for row in result["metrics"].values())

@@ -46,7 +46,8 @@ test("月別取得失敗から再試行できる",async()=>{
 
 test("遅れて届いた成績で一覧を上書きしない",async()=>{
   let resolve;
-  const {app,run}=screen(()=>new Promise(r=>{resolve=r}));
+  const {app,run}=screen(path=>path.includes("index")
+    ? new Promise(r=>{resolve=r}) : Promise.resolve(json({date:"2026-12-07",venues:[]})));
   const pending=run("renderStats()");
   run('location.hash="#/";route()');
   const before=app.innerHTML;
@@ -612,4 +613,167 @@ test("1着合成の集計は古い日を除き、レース数で重み付けす�
   assert.match(html,/50.0%/);
   assert.match(html,/90.0%/);
   assert.match(html,/1.0000/);
+});
+
+test("前倒し後に古いJSONが届いても締切済みから未締切に戻さない", async()=>{
+  const date = "2026-12-23", at=t=>date+"T"+t+":00+09:00";
+  const item=(when,deadline)=>({date,attempted_at:at(when),fetched_at:at("10:00"),
+    venues:[{jcd:1,name:"桐生",races:[{rno:1,deadline,boats:[],picks:noPicks}]}]});
+  const queue=[item("10:10","10:12"),item("10:00","10:15"), item("10:14","10:20")];
+  const {run,app,updated}=screen(async()=>json(queue.shift()));
+  run('location.hash="#/";Date.now=()=>deadlineDate("2026-12-23","10:13")');
+  await run("load()");
+  await run("load()");
+  assert.match(updated.textContent,/古い更新/);
+  assert.match(app.innerHTML,/10:12/);
+  assert.doesNotMatch(app.innerHTML,/まもなく締切/);
+  await run("load()");
+  assert.match(app.innerHTML,/まもなく締切/);
+  assert.match(app.innerHTML,/10:20/);
+  assert.doesNotMatch(updated.textContent,/古い更新/);
+});
+
+test("成績の更新は版が変わった月だけを取り直し、失敗・古い版では表示を維持する",async()=>{
+  const paths=[];
+  const idx={months:["2026-11","2026-12"],updated_at:"2026-12-23T10:00:00+09:00",
+    month_versions:{"2026-11":"a","2026-12":"b"}};
+  let fail=false;
+  const {run,app,updated}=screen(async path=>{
+    paths.push(path);
+    if (fail) throw Error("offline");
+    if (path.includes("index")) return json(structuredClone(idx));
+    return json({month:path.split("/").pop().slice(0,7),days:{}});
+  });
+  await run("renderStats()");
+  assert.equal(paths.length,3);
+  paths.length=0;
+  idx.updated_at="2026-12-23T10:15:00+09:00";
+  await run("renderStats()");
+  assert.deepEqual(paths,["data/history/index.json"]);
+  assert.match(updated.textContent,/成績の更新.*10:15/);
+  paths.length=0;
+  idx.month_versions["2026-12"]="c";
+  await run("renderStats()");
+  assert.deepEqual(paths,["data/history/index.json","data/history/2026-12.json"]);
+  idx.updated_at="2026-12-23T10:04:00+09:00";
+  await run("renderStats()");
+  assert.match(updated.textContent,/更新失敗.*10:15/);
+  fail=true;
+  await run("renderStats()");
+  assert.match(app.innerHTML,/通算/);
+  assert.match(updated.textContent,/前回の成績/);
+});
+
+test("一覧は組番を分割せず、結果と予想を別に表示する",()=>{
+  const {app,run}=screen();
+  run(DAY+`TODAY.venues[0].races[0].result={order:"2-1-3",hits:{}};Date.now=()=>deadlineDate(TODAY.date,"20:10");renderToday()`);
+  assert.match(app.innerHTML,/class="race-pick">最有力 /);
+  assert.match(app.innerHTML,/class="race-order">結果 /);
+  run('setMode("value")');
+  assert.match(app.innerHTML,/class="race-pick">2連単 /);
+});
+
+test("サービスワーカーは自身の旧版だけを消し、オフライン用データの時刻も巻き戻さない",async()=>{
+  const scope="https://example.org/boat/", prefix="boatrace:"+scope+":";
+  const handlers={},deleted=[],storage=new Map();
+  const caches={
+    keys:async()=>["other-app","data","shell-v1",prefix+"shell-v1",prefix+"data"],
+    delete:async key=>deleted.push(key),
+    open:async name=>({
+      match:async req=>storage.get(name+req.url)?.clone(),
+      put:async(req,res)=>storage.set(name+req.url,res)
+    })
+  };
+  const self={registration:{scope},clients:{claim(){}},addEventListener:(k,f)=>handlers[k]=f};
+  let response;
+  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{URL,Response,self,caches,fetch:async()=>{
+    if (!response) throw Error("offline");
+    return response;
+  }});
+  let done;
+  handlers.activate({waitUntil:p=>done=p});
+  await done;
+  assert.deepEqual(deleted,[prefix+"shell-v1"]);
+  async function request(at) {
+    response=at ? Response.json({attempted_at:at}) : null;
+    let result;
+    handlers.fetch({request:{method:"GET",url:scope+"data/today.json"},
+      waitUntil:p=>done=p,respondWith:p=>result=p});
+    await done;
+    return result;
+  }
+  const latest="2026-12-23T10:10:00+09:00";
+  await request(latest);
+  const older=await request("2026-12-23T10:00:00+09:00");
+  assert.equal(older.headers.get("X-Older-Response"),"1");
+  assert.equal((await older.json()).attempted_at,latest);
+  const offline=await request(null);
+  assert.equal(offline.headers.get("X-Offline"),"1");
+  assert.equal((await offline.json()).attempted_at,latest);
+});
+
+test("結果は公開版の組番・判定・公開時刻を一緒に表示し、元データを保持",()=>{
+  const saved = {state:"snapshot",at:"2026-12-23T15:38:41+09:00",live:true,
+    odds_at:"2026-12-23T15:36:00+09:00",
+    hit:{win:["1"],place:["1"],exacta:["1-4"],quinella:["1-4"],trifecta:["1-4-3"]},
+    return_picks:{exacta:[{combo:"1-4",odds:8,adjusted_odds:7,p:0.18,ev:1.26}]},
+    scores:{hits:{win:true,place:true,exacta:true,quinella:true,trifecta:true},hits_return:{exacta:true}}};
+  const race = {boats:[],rno:2,deadline:"15:42",result:{published:saved,order:"1-4-3",hits_return:{exacta:false}},
+    return_picks:{exacta:[{combo:"1-5"}]}};
+  const {run}=screen(null,{race});
+  const html=run('MODE="return";const shown=resultView(race);archivedResult({name:"下関"},shown)');
+  assert.match(html,/15:38:41/);
+  assert.match(html,/2連単.*的中/);
+  assert.match(html,/w4">4/);
+  assert.doesNotMatch(html,/w5">5|NaN|undefined/);
+  assert.match(run("hitMark(shown)"),/2連単○/);
+  assert.match(run('MODE="hit";archivedResult({name:"下関"},shown)'),/3連単　的中/);
+  assert.equal(race.return_picks.exacta[0].combo,"1-5");
+  assert.equal(race.result.hits_return.exacta,false);
+  for (const state of ["missing","held"]) {
+    saved.state=state;
+    const hidden=run('archivedResult({name:"下関"},resultView(race))');
+    assert.match(hidden,/的中判定はありません/);
+    assert.doesNotMatch(run("hitMark(resultView(race))"),/○|×/);
+  }
+});
+
+test("照合待ちは対象場・時刻・反映済みの日付を出し、中止は予想を表示しない",()=>{
+  const {run}=screen();
+  assert.equal(run("pendingCard([])"),"");
+  const html=run(`pendingCard([{date:"2026-12-18",applied_through:"2026-12-17",
+    retry_at:"2026-12-19T16:33:00+09:00",reason:"不足",races:[{jcd:21,rno:10,reason:"<払戻>"}]}])`);
+  assert.match(html,/芦屋 10R　&lt;払戻&gt;/);
+  assert.match(html,/16:33/);
+  assert.match(html,/2026-12-17まで反映/);
+  assert.match(run('archivedResult({name:"福岡"},{cancelled:true,rno:12})'),/レース中止/);
+});
+
+test("同じ予算の3方式比較で点数差を補正し、保留と見送りを除く",()=>{
+  const bets={hit:{win:[1,200,1]},value:{exacta:[2,200,1]},return:{win:[1,0,0]}};
+  const skipped={...bets,return:{win:[0,0,0]}};
+  const days=[{list:[{published:bets},{published:skipped},{published:{...bets,hold:true}},{}]}];
+  const {run}=screen(null,{days});
+  let html=run("modeBudget(days)");
+  assert.match(html,/収支比較　1R/);
+  assert.match(html,/200\.0%.*100\.0%.*0\.0%/s);
+  assert.doesNotMatch(html,/NaN|Infinity|〜\d/);
+  days.push({list:[{published:{...bets,hit:{win:[1,0,0]}}}]});
+  html=run("modeBudget(days)");
+  assert.match(html,/収支比較　2R/);
+  assert.match(html,/0\.0%〜200\.0%/);
+});
+
+test("締切時点別の公開数、未到達理由、比較からの除外件数を区別",()=>{
+  const windows={n:2,5:{live:0,odds:0},3:{live:1,odds:0},1:{live:1,odds:1},0:{live:2,odds:1}};
+  const {run}=screen(null,{windows});
+  const html=run(`publicationWindows([{delivery:{windows}},{}, {delivery:{windows}}],
+    {windows,date:"2026-12-23",issues:[{venue:"桐生",rno:4,code:"budget"}]})`);
+  assert.match(html,/速報・結果あり 2R/);
+  assert.match(html,/確定 2日間・結果あり 4R/);
+  assert.match(html,/50\.0%（2R）/);
+  assert.match(html,/公開を優先して延期.*桐生4R/);
+  const legacy=run('accuracyPeriod({orders:{},scores:{},orders_skipped:2,legacy_orders:{current:[0,0,0,1,6,500]}})');
+  assert.match(legacy,/オッズ取得時/);
+  assert.match(legacy,/2Rは着順比較から除外/);
 });

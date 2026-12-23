@@ -219,3 +219,20 @@ def parse_k(text: str, date: str):
                 cur["pay"].setdefault(bet, []).append(
                     dict(combo=combo, yen=int(yen), pop=int(pop) if pop else None))
     return races, entries
+
+
+def cancelled_k(text: str, date: str) -> set[tuple[int, int]]:
+    """Kの払戻一覧で中止と明記された場・レース。明細がないだけでは中止にしない。"""
+    cancelled = set()
+    for jcd, lines in _blocks(text, "K"):
+        for b in lines:
+            s = re.sub(r"\s+", "", nfkc(_bs(b, 0)))
+            header = re.match(r"^第\d+日(\d{4})/(\d{1,2})/(\d{1,2})ボートレース", s)
+            if header:
+                y, m, d = map(int, header.groups())
+                if f"{y:04}-{m:02}-{d:02}" != date:
+                    raise ValueError("競走成績の日付が対象日と一致しません")
+            match = re.fullmatch(r"(\d{1,2})R中止", s)
+            if match:
+                cancelled.add((jcd, int(match[1])))
+    return cancelled

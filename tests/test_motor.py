@@ -25,8 +25,9 @@ def test_compare(kind):
     e["form"], _ = form_ema(e)
     e["motor_no"] = e.toban % 20 + 1
     table, _ = motor.windows(motor.daily_stats(e))
+    r.loc[r.index[-1], "pay"] = "{}"
     result = compare(r, e, "2025-01-20", kind, course_history(e), table)
-    assert result["races"] == 32
+    assert result["first_races"] == result["races"] == 31
     assert len(result["weights"][0]) == (8 if kind == "live" else 7)
 
 
@@ -126,3 +127,30 @@ def test_no_leakage_and_online_equivalence():
         online = table[row["jcd"], row["motor_no"]]
         for k in motor.FEATURES:
             assert online[k] == pytest.approx(row[k])
+
+
+def test_zero_rate_period_resets_once_in_training_and_live():
+    def rows(day, zeros, jcd=1, size=15):
+        # 15台中9台で、場全体の判定境界の60%。
+        return [dict(date=f"2026-01-0{day}", motor_no=m, motor_2r=0 if m <= zeros else 25,
+                     jcd=jcd, n=1, top2=1, residual=.2, ex=.1, ex_n=1) for m in range(1, size+1)]
+
+    history = rows(1, 0) + rows(2, 9) + rows(3, 15) + rows(4, 3, size=3)
+    current = rows(5, 15)
+    online = motor.today_table(pd.DataFrame(history), "2026-01-05", current)
+    assert online[1, 1]["starts7"] == 3  # 初日分を切り、2〜4日を残す
+    assert online[1, 7]["starts7"] == 2  # 4日目は不出走
+    assert online[1, 14]["starts7"] == 1  # 3日目に個別に正から0へ
+    later = rows(6, 8) + rows(7, 9) + rows(8, 15)
+    other = rows(2, 15, jcd=2) + rows(3, 15, jcd=2)
+    frame = pd.DataFrame(history + current + later + other).sample(frac=1, random_state=5)
+    table, count = motor.windows(frame)
+    assert count == 3  # 場1で2回、場2で1回
+    by_key = table.set_index(motor.KEY)
+    for number in (1, 7, 14):
+        row = by_key.loc[(1, number, "2026-01-05")]
+        for key in ["starts7", "starts30", *motor.FEATURES]:
+            assert row[key] == pytest.approx(online[1, number][key])
+    assert by_key.at[(1, 1, "2026-01-07"), "starts7"] == 0
+    assert by_key.at[(1, 1, "2026-01-08"), "starts7"] == 1
+    assert by_key.at[(2, 1, "2026-01-03"), "starts7"] == 1

@@ -36,7 +36,12 @@ def windows(days):
     d = days.sort_values(KEY).reset_index(drop=True)
     zero = d.motor_2r.eq(0)
     venue = zero.groupby([d.jcd, d.date]).agg(["size", "mean"])
-    reset = (venue["size"] >= 12) & (venue["mean"] >= .6)
+    # 新モーターの2連率が節の途中まで一律0の場がある。0が多い期間の
+    # 初日だけ一斉交換と推定する。12台未満の日は判定を保留する。
+    enough = venue["size"] >= 12
+    zero_period = venue.loc[enough, "mean"] >= .6
+    start = zero_period & ~zero_period.groupby(level=0).shift(fill_value=False)
+    reset = start.reindex(venue.index, fill_value=False)
     # 他のモーターだけが走った日の一斉交換も反映する。
     venue_day = pd.MultiIndex.from_frame(d[["jcd", "date"]])
     era = reset.groupby(level=0).cumsum().reindex(venue_day).to_numpy()

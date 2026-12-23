@@ -30,13 +30,19 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 .tag.g { background: #fff3bf; color: #7a5b00; }
 .tag.live { background: #ffe8dc; color: var(--live); }
 .sub { color: var(--sub); font-size: 12px; }
-.race-row { display: grid; grid-template-columns: 44px 44px 1fr auto; gap: 6px; align-items: center;
+.race-row { display: grid; grid-template-columns: 44px 44px minmax(0, 1fr); gap: 6px; align-items: center;
   padding: 8px 0; border-top: 1px solid var(--line); }
 .race-row:first-of-type { border-top: 0; }
 .rno { font-weight: 700; }
 .dl { font-variant-numeric: tabular-nums; color: var(--sub); font-size: 13px; }
-.pk { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.res { font-size: 12px; text-align: right; white-space: nowrap; }
+.pk, .res { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 13px; }
+.pk .rank { margin-right: 0; }
+.race-pick, .race-order, .res .hit, .res .miss { white-space: nowrap; }
+.res { grid-column: 3 / -1; color: var(--sub); font-size: 12px; }
+.res:empty { display: none; }
+@media (max-width: 480px) {
+  .res { grid-column: 1 / -1; justify-content: flex-end; }
+}
 .hit { color: var(--hit); font-weight: 700; }
 .miss { color: var(--miss); }
 .done { opacity: .75; }
@@ -73,7 +79,7 @@ footer .src { font-size: 11px; margin-top: 6px; }
   .picks { grid-template-columns: 1fr; }
   .hide-s { display: none; }
 }
-.race-row.wide { grid-template-columns: 76px 44px 1fr auto; }
+.race-row.wide { grid-template-columns: 76px 44px minmax(0, 1fr); }
 .scratched td{opacity:.5}
 .banner{background:#eef3fa;border:1px solid #c9d7ea;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:14px}
 .banner.warn{background:#fff5e6;border-color:#f0c27a;color:#7a4a00}
@@ -141,6 +147,7 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .error-pair b { display:block; color:var(--accent); font-size:13px; font-variant-numeric:tabular-nums; }
 .accuracy-window .sub { margin-bottom:8px; }
 @media (max-width:430px) {
+  .mode-budget .odds-scroll :is(td,th) { padding:5px 1px; font-size:12px; }
   .accuracy .odds-scroll :is(td,th) { padding:5px 2px; }
   .accuracy .odds-scroll td { font-size:12px; }
 }
