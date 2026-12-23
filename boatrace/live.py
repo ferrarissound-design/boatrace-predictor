@@ -74,7 +74,8 @@ def parse_beforeinfo(s: str) -> dict:
         weather["wind_dir_code"] = int(m.group(1)) if m else None
     # 欠場艇を除いた全艇の展示タイムが出ていれば「出揃った」
     racing = [b for b in boats.values() if not b["scratched"]]
-    ready = len(racing) >= 2 and all(b.get("exhibition") for b in racing)
+    # 一部の行を読み取れなかった場合は、その艇を展示済みとみなさない。
+    ready = set(boats) == set(range(1, 7)) and len(racing) >= 2 and all(b.get("exhibition") for b in racing)
     return dict(boats=boats, weather=weather, ready=ready)
 
 

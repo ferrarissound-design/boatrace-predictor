@@ -394,6 +394,41 @@ function deadlineChange(r) {
   return `<div class="banner warn">締切変更　${esc(r.program_deadline)} → <strong>${esc(r.deadline)}</strong>（${fmtTime(r.deadline_updated)}確認）</div>`;
 }
 
+function winBlendCard(r) {
+  const trial = r.pred_live?.win_blend_v1;
+  if (!r.live || r.hold || r.live_update_failed || !trial || r.boats?.some(b => b.sub || b.scratched)) return "";
+  const pre = r.pred_pre?.p, live = r.pred_live.p;
+  if (![pre, live, trial].every(p => p?.length === 6 && p.every(x => x > 0 && x < 1))) return "";
+  const top = trial.indexOf(Math.max(...trial));
+  const first = Number(r.pred_live.picks?.win?.[0]?.combo);
+  const change = first && first !== top+1 ? `直前の本命は${waku(first)}。合成すると${waku(top+1)}に変わります。` : "";
+  const rows = trial.map((p,i) => {
+    const shift = Math.round((live[i]-pre[i])*1000)/10;
+    return `<tr><td>${waku(i+1)}</td><td class="num">${pct(pre[i])}</td><td class="num">${pct(live[i])}</td>
+      <td class="num">${shift > 0 ? "+" : ""}${shift.toFixed(1)}</td>
+      <td class="num">${i===top ? "<strong>"+pct(p)+"</strong>" : pct(p)}</td></tr>`;
+  }).join("");
+  return `<details class="card scenario"><summary>1着の合成予想（検証中）　${waku(top+1)} ${pct(trial[top])}</summary>
+    <div class="sub">${change}朝25%・直前75%で計算。通常の買い目には反映していません。</div>
+    <table><thead><tr><th>枠</th><th class="num">朝</th><th class="num">直前</th><th class="num">変化</th><th class="num">合成</th></tr></thead>
+    <tbody>${rows}</tbody></table><div class="sub">変化は朝から直前までの1着確率の差（ポイント）です。</div></details>`;
+}
+
+function winBlendStats(days) {
+  const entries = days.map(d => d.win_blend_v1).filter(x => x?.n);
+  if (!entries.length) return "";
+  const sum = fn => entries.reduce((s,x) => s+fn(x), 0);
+  const n = sum(x => x.n);
+  const rows = [["pre","朝"],["live","直前"],["blend","合成"]].map(([key,label]) => {
+    const hits = sum(x => x[key].hits);
+    return [label, hits, pct(hits/n), (sum(x => x[key].loss)/n).toFixed(4), reviewRate(sum(x => x[key].yen)/n)];
+  });
+  return `<details class="card"><summary>1着の合成予想を検証　${n}R</summary>
+    <p class="sub">朝25%・直前75%の合成で直前の本命が変わったのは${sum(x=>x.changed)}R。合成だけ的中 ${sum(x=>x.blend_only)}R、直前だけ的中 ${sum(x=>x.live_only)}R。</p>
+    ${accuracyTable(["方式","的中","的中率","対数損失","回収率"],rows)}
+    <div class="sub">締切前の最終公開版に3方式がそろった同じレースで比較。単勝各1点100円換算。欠場・交代・返還・単勝の同着や特払いは除きます。対数損失は実際に勝った艇に高い確率を付けるほど小さくなります。</div></details>`;
+}
+
 function insideCard(r) {
   if (r.hold || r.live_update_failed) return "";
   const p = (r.live ? r.pred_live : r.pred_pre)?.p;
@@ -490,6 +525,7 @@ function renderRace(jcd, rno) {
   }
   h += `</tbody></table><div class="sub">モーター欄は「番号／2連率」。狭い画面では省略。</div></div>`;
   h += reliabilityCard(r, TODAY.reliability);
+  h += winBlendCard(r);
   h += insideCard(r);
   h += uncertaintyCard(r) + venueCard(r) + oddsCard(r);
   h += scenarioCard(r);
@@ -1212,6 +1248,7 @@ function statsHTML(months, report, delivery) {
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += triStats(all);
+  h += winBlendStats(all);
   h += insideStats(all);
   h += deliveryCard(all, delivery);
   h += executionCard(report?.execution);

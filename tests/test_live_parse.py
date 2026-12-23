@@ -93,3 +93,8 @@ def test_beforeinfo_network_error(monkeypatch):
     monkeypatch.setattr(live.http, "get", boom)
     with pytest.raises(ConnectionError):
         live.beforeinfo("2026-12-06", 4, 1)
+
+
+def test_missing_row_does_not_count_as_completed_exhibition():
+    page = before_page().replace(before_tbody(4, 4004, 6.84), "")
+    assert not live.parse_beforeinfo(page)["ready"]
