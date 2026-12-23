@@ -586,3 +586,30 @@ test("直前予想の公開率は速報と確定を分け、未記録の過去�
   assert.match(html,/公開未確認 2R .*直前予想なし 1R .*保留 0R/);
   assert.equal(run("liveCoverage([{}],null)"),"");
 });
+
+test("1着合成は取得済みの6艇だけを表示し、古い予想や交代時には表示しない",()=>{
+  const {run}=screen();
+  run(`const race48 = {live:true, boats:[{}], pred_pre:{p:[.6,.2,.05,.05,.05,.05]},
+    pred_live:{p:[.35,.45,.05,.05,.05,.05],picks:{win:[{combo:"2"}]},
+      win_blend_v1:[.4125,.3875,.05,.05,.05,.05]}};`);
+  const html=run("winBlendCard(race48)");
+  assert.match(html,/合成すると.*w1/);
+  assert.match(html,/\+25.0/);
+  for (const override of ["live:false","hold:true","live_update_failed:true","boats:[{sub:{}}]","boats:[{scratched:true}]","pred_live:{}"]) {
+    assert.equal(run(`winBlendCard({...race48,${override}})`),"");
+  }
+});
+
+test("1着合成の集計は古い日を除き、レース数で重み付けする",()=>{
+  const {run}=screen();
+  assert.equal(run("winBlendStats([{}, {win_blend_v1:{}}])"),"");
+  const html=run(`winBlendStats([{}, ...[1,3].map(n=>{
+    const result={hits:1,loss:2,yen:180};
+    return {win_blend_v1:{n, pre:result,live:result,blend:result,changed:1,live_only:0,blend_only:0}};
+  })])`);
+  assert.match(html,/検証　4R/);
+  assert.match(html,/変わったのは2R/);
+  assert.match(html,/50.0%/);
+  assert.match(html,/90.0%/);
+  assert.match(html,/1.0000/);
+});

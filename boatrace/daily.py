@@ -24,7 +24,7 @@ import sys
 import traceback
 from contextlib import nullcontext
 
-from . import accuracy, audit, http, inside, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue
+from . import accuracy, audit, http, inside, live, monitor, motor, portfolios, publication, return_validation, returns, review, safety, scenario, signals, timing_study, trifecta, venue, win_blend
 from .config import CACHE, DATA, JST, VENUES, WORK
 from .download import lzh_path, read_text
 from .morning import add_results
@@ -540,6 +540,7 @@ def refresh_live(T: dict, pred: Predictor):
                                 learning=res.get("learning"), motor_model=res.get("motor_model"),
                                 places_model=res.get("places_model"),
                                 p=res["p"], picks=res["picks"],
+                                win_blend_v1=win_blend.forecast(pre.get("p"), res["p"], boats, used),
                                 third_adjustment=res.get("third_adjustment"),
                                 tri_risk=None if plan else trifecta.risk_level(res["picks"]["trifecta"], res["p"], uncertainty),
                                 tri_v1=plan, shortlist=plan["options"][plan["method"]] if plan else [],
@@ -614,6 +615,7 @@ def compact(T: dict) -> dict:
                               pre_p=(r.get("pred_pre") or {}).get("p"), live_model=plv.get("model"),
                               uncertainty=(plv or r.get("pred_pre") or {}).get("uncertainty"),
                               trial=plv.get("trial"),
+                              win_blend_v1=None if r.get("live_update_failed") else plv.get("win_blend_v1"),
                               tri_v1=None if r.get("live_update_failed") else plv.get("tri_v1"),
                               return_method=plv.get("return_method"),
                               return_picks=plv.get("return_picks") if vp is not None else None,
@@ -676,6 +678,8 @@ def _score_public(day, rec, release, pay, ref):
                         ("return", _combos(version["return_picks"]))):
         if picks is not None:
             rec["published"][mode] = _add(out[mode], picks, pay, ref)
+    if version.get("win_blend_v1"):
+        win_blend.score(day.setdefault("win_blend_v1", {}), version, pay, ref)
     if version.get("tri_v1") and version.get("live") and version.get("odds_at"):
         rec["tri_v1"] = trifecta.score(version["tri_v1"], pay, ref)
     trial = version.get("trial")
