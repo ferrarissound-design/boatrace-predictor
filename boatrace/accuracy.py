@@ -127,22 +127,34 @@ def interval(n, h):
 
 
 def confidence(observed, end):
+    """公開版は同じ版のランクと払戻で集計。取得版は比較用として別に残す。"""
     groups = defaultdict(Counter)
+
+    def add(source, kind, grade, row):
+        if kind not in ("pre", "live") or grade not in ("S", "A", "B", "C"):
+            return
+        if not row or not all(row.get(k) and row[k][0] for k in ("win", "trifecta")):
+            return
+        groups[source, kind, grade].update(n=1, win=int(bool(row["win"][2])), tri=int(bool(row["trifecta"][2])))
+
     for d, races in observed.items():
         if not 0 < (end-d).days <= 30:
             continue
         for r in races:
-            if r.get("h") or not r.get("o"):
+            if not r.get("o"):
+                continue
+            released = r.get("published") or {}
+            if released and not released.get("hold"):
+                add("published", released.get("phase"), released.get("confidence"), released.get("hit"))
+            if r.get("h"):
                 continue
             grades = {"pre": r.get("confidence_pre")}
             grades["live" if r.get("l") else "pre"] = r.get("confidence")
             for kind, grade in grades.items():
-                row = r.get(kind)
-                if not grade or not row or not all(row.get(k) and row[k][0] for k in ("win", "trifecta")):
-                    continue
-                groups[kind, grade].update(n=1, win=int(bool(row["win"][2])), tri=int(bool(row["trifecta"][2])))
-    result = {"pre": {}, "live": {}}
-    for (kind, grade), g in groups.items():
+                add("retrieved", kind, grade, r.get(kind))
+    result = {"pre": {}, "live": {}, "published": {"pre": {}, "live": {}}}
+    for (source, kind, grade), g in groups.items():
         n = g["n"]
-        result[kind][grade] = dict(n=n, win=interval(n, g["win"]), tri=interval(n, g["tri"]))
+        target = result["published"] if source == "published" else result
+        target[kind][grade] = dict(n=n, win=interval(n, g["win"]), tri=interval(n, g["tri"]))
     return result

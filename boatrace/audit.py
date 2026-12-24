@@ -31,7 +31,7 @@ def projection(r):
         "pre_p", "live_p", "value_picks", "return_picks", "return_method", "model", "live_model",
         "confidence_pre", "confidence_live", "uncertainty", "trial")}
     # 既存記録にはキー自体がない。空欄の追加で旧形式の照合を壊さない。
-    for key in ("tri_v1", "win_blend_v1"):
+    for key in ("tri_v1", "win_blend_v1", "program_missing"):
         if r.get(key):
             fields[key] = r[key]
     return fields

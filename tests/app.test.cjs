@@ -2,10 +2,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
+const {webcrypto, createHash} = require("node:crypto");
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function screen(fetch, extra = {}) {
   const app = {}, retry = {}, updated = {classList:{toggle(){}}};
   const context = vm.createContext({
+    crypto:webcrypto, TextDecoder,
     ...extra,
     fetch, AbortController, navigator:{}, location:{hash:"#/stats"},
     window:{addEventListener(){},scrollTo(){}},
@@ -118,6 +121,24 @@ test("期待値重視に切り替えると期待値と見送りを出し、選�
   run('location.hash="#/race/7/3";renderToday()');
   assert.match(app.innerHTML,/直前オッズはまだありません/);
   assert.match(app.innerHTML,/参考: 的中重視の買い目/);
+});
+
+test("締切後に直前情報やオッズの再取得を予告しない",()=>{
+  const {app,run}=screen();
+  run(DAY + `location.hash="#/race/7/3";setMode("value")`);
+  assert.match(app.innerHTML,/締切までの更新で取得/);
+  run('Date.now=()=>deadlineDate(TODAY.date,"21:00");tick()');
+  for (const mode of ["value","return"]) {
+    run(`setMode("${mode}")`);
+    assert.match(app.innerHTML,/締切前に直前オッズを記録できませんでした/);
+    assert.doesNotMatch(app.innerHTML,/締切までに順に更新|まだありません|更新で取得/);
+  }
+  run('location.hash="#/race/7/1";setMode("value")');
+  assert.match(app.innerHTML,/確定オッズとは異なる/);
+  assert.doesNotMatch(app.innerHTML,/締切まで変わります/);
+  run('Date.now=()=>deadlineDate(TODAY.date,"19:45");TODAY.venues[0].races[2].result={order:"1-2-3",hits:{}};renderRace(7,3)');
+  assert.match(app.innerHTML,/締切済み/);
+  assert.doesNotMatch(app.innerHTML,/締切までに順に更新|まだありません|更新で取得/);
 });
 
 test("保存した方針で起動し、詳細でも切り替えられる",()=>{
@@ -452,13 +473,44 @@ test("信頼度の参考成績は朝と直前を分け、保留中は表示し�
   const {accuracy}=JSON.parse(fs.readFileSync("docs/accuracy_20261218.json","utf8"));
   const {run}=screen(null,{accuracy});
   run("var race41={pred_pre:{confidence:'S'},pred_live:{confidence:'S'}}");
-  assert.match(run("reliabilityCard(race41,accuracy.confidence)"),/朝予想・単勝Sの過去成績　13R/);
+  const pre=run("reliabilityCard(race41,accuracy.confidence)");
+  assert.match(pre,/朝予想・単勝Sの過去成績.*最終公開版　集計待ち.*旧データ.*参考・取得版（未公開を含む）　13R/s);
   run("race41.live=true");
   const live=run("reliabilityCard(race41,accuracy.confidence)");
-  assert.match(live,/直前予想・単勝Sの過去成績　75R/);
+  assert.match(live,/直前予想・単勝Sの過去成績.*最終公開版　集計待ち.*参考・取得版（未公開を含む）　75R/s);
   assert.match(live,/76.0%/);
   assert.match(live,/95%信頼区間/);
   assert.equal(run("race41.hold=true;reliabilityCard(race41,accuracy.confidence)"),"");
+});
+
+test("信頼度の主表示は同じ予想段階の公開版で、取得版の件数・成績は混ぜない",()=>{
+  const sample=(n,rate)=>({n,win:[rate,0,1],tri:[.25,0,1]});
+  const history={pre:{S:sample(75,.8)},live:{S:sample(50,.7)},
+    published:{pre:{S:sample(9,.33)},live:{S:sample(12,.5)}}};
+  const {run}=screen(null,{history});
+  run("var race={pred_pre:{confidence:'S'},pred_live:{confidence:'S'}}");
+  assert.match(run("reliabilityCard(race,history)"),/最終公開版　9R.*33.0%.*参考・取得版（未公開を含む）　75R.*80.0%/s);
+  assert.match(run("race.live=true;reliabilityCard(race,history)"),/最終公開版　12R.*50.0%.*参考・取得版（未公開を含む）　50R.*70.0%/s);
+  history.published.live={};
+  assert.match(run("reliabilityCard(race,history)"),/最終公開版　集計待ち.*参考・取得版（未公開を含む）　50R/s);
+});
+
+test("ランク別成績は公開時の朝・直前と買い目で集計し、保留・ランク未記録を除外",()=>{
+  const published={phase:"pre",confidence:"A",hit:{win:[1,300,1],trifecta:[6,0,0]}};
+  const live={phase:"live",confidence:"S",hit:{win:[1,0,0],trifecta:[6,1200,1]}};
+  const list=[published,live,{...live,hit:{win:[1,200,1],trifecta:[6,0,0]}},
+    {...live,hold:true},{...live,confidence:null},{...live,phase:null},{...live,hit:{}}]
+    .map(published=>({published}));
+  const {run}=screen(null,{list});
+  run(`const day={schema:2,races:7,bets:zero().bets,paired:{},list,
+    confidence:{C:{...zero(),races:7}}}; const s=summarize([day]);`);
+  assert.equal(run("s.publicGrades.pre.A.races"),1);
+  assert.equal(run("s.publicGrades.live.S.races"),2);
+  assert.equal(run("s.publicGrades.live.S.bets.trifecta.points"),12);
+  assert.equal(run("s.publicGrades.live.S.bets.trifecta.ret"),1200);
+  const html=run("confidenceStats(s)");
+  assert.match(html,/最終公開版.*朝予想.*<td>A.*1R.*300.0%.*直前予想.*<td>S.*2R.*50.0%.*100.0%.*参考・取得版（未公開を含む）.*<td>C.*7R/s);
+  assert.match(run("confidenceStats(summarize([{...day,list:[]}]))"),/朝予想　集計待ち.*直前予想　集計待ち.*参考・取得版/s);
 });
 
 test("補正比較の期間と公開版の成績を分けて表示する",()=>{
@@ -635,14 +687,15 @@ test("前倒し後に古いJSONが届いても締切済みから未締切に戻�
 
 test("成績の更新は版が変わった月だけを取り直し、失敗・古い版では表示を維持する",async()=>{
   const paths=[];
+  const bodies={"2026-11":'{"month":"2026-11","days":{}}',"2026-12":'{"month":"2026-12","days":{}}'};
   const idx={months:["2026-11","2026-12"],updated_at:"2026-12-23T10:00:00+09:00",
-    month_versions:{"2026-11":"a","2026-12":"b"}};
+    month_versions:{"2026-11":sha256(bodies["2026-11"]),"2026-12":sha256(bodies["2026-12"])}};
   let fail=false;
   const {run,app,updated}=screen(async path=>{
     paths.push(path);
     if (fail) throw Error("offline");
     if (path.includes("index")) return json(structuredClone(idx));
-    return json({month:path.split("/").pop().slice(0,7),days:{}});
+    return new Response(bodies[path.split("/").pop().slice(0,7)]);
   });
   await run("renderStats()");
   assert.equal(paths.length,3);
@@ -652,7 +705,8 @@ test("成績の更新は版が変わった月だけを取り直し、失敗・�
   assert.deepEqual(paths,["data/history/index.json"]);
   assert.match(updated.textContent,/成績の更新.*10:15/);
   paths.length=0;
-  idx.month_versions["2026-12"]="c";
+  bodies["2026-12"]+="\n";
+  idx.month_versions["2026-12"]=sha256(bodies["2026-12"]);
   await run("renderStats()");
   assert.deepEqual(paths,["data/history/index.json","data/history/2026-12.json"]);
   idx.updated_at="2026-12-23T10:04:00+09:00";
@@ -662,6 +716,81 @@ test("成績の更新は版が変わった月だけを取り直し、失敗・�
   await run("renderStats()");
   assert.match(app.innerHTML,/通算/);
   assert.match(updated.textContent,/前回の成績/);
+});
+
+test("月別成績は生バイトで照合し、不一致ならその月を1回だけキャッシュを避けて再取得",async()=>{
+  const raw='{"month":"2026-12","days":{},"memo":"更新済み"}\n';
+  const idx={months:["2026-12"],month_versions:{"2026-12":sha256(raw)}};
+  const modes=[];
+  const {run,app,updated}=screen(async (path,opts)=>{
+    if (path.includes("index")) return json(idx);
+    modes.push(opts.cache);
+    return new Response(modes.length===1 ? raw.trim() : raw);
+  });
+  await run("renderStats()");
+  assert.deepEqual(modes,["no-cache","reload"]);
+  assert.match(app.innerHTML,/通算/);
+  assert.equal(run('statsSnapshot.months.get("2026-12").memo'),"更新済み");
+  assert.doesNotMatch(updated.textContent,/一致しません/);
+  await run("renderStats()");
+  assert.equal(modes.length,2);
+});
+
+test("月別の版が揃うまで前回の成績と時刻を維持し、復旧後に警告を消す",async()=>{
+  const first='{"month":"2026-12","days":{}}', second=first+"\n";
+  const idx={months:["2026-12"],updated_at:"2026-12-23T10:00:00+09:00",month_versions:{"2026-12":sha256(first)}};
+  let raw=first, count=0;
+  const {run,app,updated}=screen(async path=>{
+    if (path.includes("index")) return json(structuredClone(idx));
+    count++;
+    return new Response(raw);
+  });
+  await run("renderStats()");
+  const previous=app.innerHTML;
+  idx.month_versions["2026-12"]=sha256(second);
+  idx.updated_at="2026-12-23T10:15:00+09:00";
+  await run("renderStats()");
+  assert.equal(count,3);
+  assert.equal(app.innerHTML,previous);
+  assert.match(updated.textContent,/版が一致しません.*前回の成績.*10:00/);
+  assert.equal(run('statsSnapshot.versions["2026-12"]'),sha256(first));
+  run('location.hash="#/";renderToday();location.hash="#/stats"');
+  await run("renderStats()");
+  assert.equal(app.innerHTML,previous);
+  raw=second;
+  await run("renderStats()");
+  assert.match(updated.textContent,/成績の更新.*10:15/);
+  assert.doesNotMatch(updated.textContent,/前回|一致しません/);
+  assert.equal(run('statsSnapshot.versions["2026-12"]'),sha256(second));
+});
+
+test("初回の版不一致では再試行を案内し、旧形式や検証できない環境では毎回再読込",async()=>{
+  const raw='{"month":"2026-12","days":{}}';
+  const idx={months:["2026-12"],month_versions:{"2026-12":sha256(raw+"\n")}};
+  let count=0;
+  const fetch=async path=>{
+    if (path.includes("index")) return json(idx);
+    count++;
+    return new Response(raw);
+  };
+  const {run,app,retry}=screen(fetch);
+  await run("renderStats()");
+  assert.match(app.innerHTML,/版が一致しません.*もう一度/);
+  assert.equal(count,2);
+  assert.equal(run("statsSnapshot"),null);
+  idx.month_versions["2026-12"]=sha256(raw);
+  await retry.onclick();
+  assert.match(app.innerHTML,/通算/);
+  const legacy=screen(fetch,{crypto:undefined});
+  await legacy.run("renderStats()");
+  await legacy.run("renderStats()");
+  assert.equal(count,5);
+  assert.match(legacy.updated.textContent,/版を確認できません/);
+  delete idx.month_versions;
+  await run("renderStats()");
+  await run("renderStats()");
+  assert.equal(count,7);
+  assert.match(app.innerHTML,/通算/);
 });
 
 test("一覧は組番を分割せず、結果と予想を別に表示する",()=>{
@@ -680,13 +809,13 @@ test("サービスワーカーは自身の旧版だけを消し、オフライ�
     keys:async()=>["other-app","data","shell-v1",prefix+"shell-v1",prefix+"data"],
     delete:async key=>deleted.push(key),
     open:async name=>({
-      match:async req=>storage.get(name+req.url)?.clone(),
+      match:async req=>storage.get(name+(req.url||req))?.clone(),
       put:async(req,res)=>storage.set(name+req.url,res)
     })
   };
   const self={registration:{scope},clients:{claim(){}},addEventListener:(k,f)=>handlers[k]=f};
   let response;
-  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{URL,Response,self,caches,fetch:async()=>{
+  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{URL,Response,self,caches,crypto:webcrypto,fetch:async()=>{
     if (!response) throw Error("offline");
     return response;
   }});
@@ -694,10 +823,10 @@ test("サービスワーカーは自身の旧版だけを消し、オフライ�
   handlers.activate({waitUntil:p=>done=p});
   await done;
   assert.deepEqual(deleted,[prefix+"shell-v1"]);
-  async function request(at) {
-    response=at ? Response.json({attempted_at:at}) : null;
+  async function request(at,path="today.json") {
+    response=at instanceof Response ? at : at ? Response.json({attempted_at:at}) : null;
     let result;
-    handlers.fetch({request:{method:"GET",url:scope+"data/today.json"},
+    handlers.fetch({request:{method:"GET",url:scope+"data/"+path},
       waitUntil:p=>done=p,respondWith:p=>result=p});
     await done;
     return result;
@@ -710,6 +839,12 @@ test("サービスワーカーは自身の旧版だけを消し、オフライ�
   const offline=await request(null);
   assert.equal(offline.headers.get("X-Offline"),"1");
   assert.equal((await offline.json()).attempted_at,latest);
+  const month='{"month":"2026-12","days":{}}\n';
+  const path="history/2026-12.json";
+  await request(Response.json({month_versions:{"2026-12":sha256(month)}}),"history/index.json");
+  await request(new Response(month),path);
+  await request(new Response(month.trim()),path);
+  assert.equal(await (await request(null,path)).text(),month);
 });
 
 test("結果は公開版の組番・判定・公開時刻を一緒に表示し、元データを保持",()=>{
@@ -747,6 +882,39 @@ test("照合待ちは対象場・時刻・反映済みの日付を出し、中�
   assert.match(html,/16:33/);
   assert.match(html,/2026-12-17まで反映/);
   assert.match(run('archivedResult({name:"福岡"},{cancelled:true,rno:12})'),/レース中止/);
+});
+
+test("公開版と取得版が異なる場合、公開時の予想段階とランクだけを表示",()=>{
+  const {run,app}=screen();
+  run(DAY + `const r=TODAY.venues[0].races[0];
+    r.pred_live={confidence:'S'};r.pred_pre={confidence:'A'};
+    const saved={state:'snapshot',live:false,confidence:'C',hit:{win:['1'],place:[],exacta:[],quinella:[],trifecta:[]}};
+    r.result={published:saved,order:'1-2-3',hits:{win:true}};
+    TODAY.reliability={published:{pre:{C:{n:5,win:[.6,0,1],tri:[.4,0,1]}}}};
+    renderRace(7,1);`);
+  assert.match(app.innerHTML,/単勝 C.*朝予想・単勝C.*最終公開版　5R/s);
+  assert.doesNotMatch(app.innerHTML,/単勝 [AS]/);
+  run('saved.live=true;saved.confidence="B";renderRace(7,1)');
+  assert.match(app.innerHTML,/単勝 B.*直前予想・単勝B/s);
+  run('saved.live=false;delete saved.confidence;renderRace(7,1)');
+  assert.doesNotMatch(app.innerHTML,/単勝 [SABC]|過去成績/);
+  assert.equal(run("r.pred_pre.confidence"),"A");
+});
+
+test("番組表の枠不足は選手交代と区別し、結果が出ても空の買い目や的中判定を表示しない",()=>{
+  const {run,app}=screen();
+  run(DAY + `const r=TODAY.venues[0].races[2];
+    Object.assign(r,{program_missing:true,boats:[],hold:{reason:"番組表の<枠>が不足"},
+      picks:${JSON.stringify(noPicks)},pred_pre:null,pred_live:null});renderToday();`);
+  assert.match(app.innerHTML,/予想保留.*番組表の&lt;枠&gt;が不足/);
+  assert.doesNotMatch(app.innerHTML,/選手交代/);
+  run('renderRace(7,3)');
+  assert.match(app.innerHTML,/予想保留.*番組表の&lt;枠&gt;が不足/s);
+  assert.doesNotMatch(app.innerHTML,/選手交代|class="boats"|class="picks"|朝の予想|NaN|undefined/);
+  run('delete r.program_missing;r.hold=null;r.result={order:"1-2-3",published:{state:"held",program_missing:true}};renderRace(7,3)');
+  assert.match(app.innerHTML,/予想保留.*枠不足・重複.*結果.*的中判定はありません/s);
+  assert.doesNotMatch(app.innerHTML,/選手交代|class="boats"|class="picks"|朝の予想/);
+  assert.match(run('publicationWindows([],{issues:[{venue:"桐生",rno:6,code:"program"}]})'),/番組表の枠不足・重複.*桐生6R/);
 });
 
 test("同じ予算の3方式比較で点数差を補正し、保留と見送りを除く",()=>{

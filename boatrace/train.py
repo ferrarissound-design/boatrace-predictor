@@ -26,6 +26,8 @@ from .features import (FEATURES, LABELS, form_ema, raw_features, racer_st_ema, s
 from .model import fit, picks, settle, winning_payout, to_tensor, win_probs
 
 REFUND_CODES = ("F", "L", "K")
+NO_WINNER = -1
+MULTIPLE_WINNERS = -2
 
 
 def load():
@@ -48,17 +50,36 @@ def load():
     return R, E, dict(st=ema, form=fema)
 
 
+def race_labels(entries: pd.DataFrame):
+    """欠場を除いた出走表から1着の枠スロット(0〜5)を作る。1着なし・同着は負の値で区別する。"""
+    keys, idx = np.unique(entries["race_key"].to_numpy(), return_inverse=True)
+    slot = entries["waku"].to_numpy() - 1
+    win = entries["finish"].eq(1).to_numpy(dtype=bool, na_value=False)
+    counts = np.bincount(idx[win], minlength=len(keys))
+    # 同じレースに複数の1着があると、単純な代入では入力順で正解が変わる。
+    unique = win & (counts[idx] == 1)
+    y = np.full(len(keys), NO_WINNER)
+    y[counts > 1] = MULTIPLE_WINNERS
+    y[idx[unique]] = slot[unique]
+    return keys, idx, slot, y
+
+
+def winner_mask(y):
+    ok = y >= 0
+    if not ok.any():
+        raise ValueError("1着が一意に決まったレースがありません")
+    return ok
+
+
+def excluded_labels(y):
+    return dict(no_winner=int((y == NO_WINNER).sum()), multiple_winners=int((y == MULTIPLE_WINNERS).sum()))
+
+
 def design(E: pd.DataFrame, kind: str, vc: dict, st_mean: float, form_mean: float | None = None):
-    """欠場(K)を除いた艇でテンソルを作る。1着がいないレースは除く。"""
+    """欠場(K)を除いた艇の特徴量とレースごとの1着ラベルを作る。"""
     E = E[~E["finish_code"].str.startswith("K")]
     X = raw_features(E, kind, vc, st_mean, form_mean=form_mean)
-    keys = E["race_key"].values
-    uniq, race_idx = np.unique(keys, return_inverse=True)
-    slot = E["waku"].values - 1
-    win = E["finish"].values == 1
-    y = np.full(len(uniq), -1)
-    y[race_idx[win]] = slot[win]
-    return X, uniq, race_idx, slot, y
+    return X, *race_labels(E)
 
 
 def standardize(X: pd.DataFrame, mu=None, sd=None):
@@ -69,10 +90,10 @@ def standardize(X: pd.DataFrame, mu=None, sd=None):
 
 def evaluate(R, E, kind, w, mu, sd, vc, st_mean, form_mean=None):
     X, uniq, ridx, slot, y = design(E, kind, vc, st_mean, form_mean)
+    ok = winner_mask(y)
     Z, _, _ = standardize(X, mu, sd)
     T, M = to_tensor(Z, ridx, slot, len(uniq))
     P = win_probs(T, M, w)
-    ok = y >= 0
     n = ok.sum()
     acc = float((P[ok].argmax(1) == y[ok]).mean())
     ll = float(-np.log(P[ok, y[ok]] + 1e-15).mean())
@@ -95,7 +116,7 @@ def evaluate(R, E, kind, w, mu, sd, vc, st_mean, form_mean=None):
            ("win", "place", "exacta", "quinella", "trifecta")}
     per_venue = {}
     for i, key in enumerate(uniq):
-        if y[i] < 0 or key not in pay:
+        if not ok[i] or key not in pay:
             continue
         pk = picks(P[i])
         jcd = int(key.split("_")[1])
@@ -113,7 +134,8 @@ def evaluate(R, E, kind, w, mu, sd, vc, st_mean, form_mean=None):
     for r in roi.values():
         r["hit_rate"] = r["hits"] / max(r["races"], 1)
         r["roi"] = r["ret"] / max(r["points"] * 100, 1)
-    return dict(races=int(n), top1_acc=acc, logloss=ll, logloss_uniform=float(np.log(6)),
+    return dict(races=int(n), excluded_labels=excluded_labels(y),
+                top1_acc=acc, logloss=ll, logloss_uniform=float(np.log(6)),
                 waku1_acc=base_acc, calibration=cal, roi=roi,
                 course1_win_by_venue={VENUES[j]: v[1] / v[0] for j, v in sorted(per_venue.items())})
 
@@ -153,9 +175,9 @@ def fit_kind(tr, kind, st_mean, l2, live_course="actual", form_mean=None):
     course_col = "course" if kind == "live" else "waku"
     vc = venue_course_table(tr, course_col)
     X, uniq, ridx, slot, y = design(tr, kind, vc, st_mean, form_mean)
+    ok = winner_mask(y)
     Z, mu, sd = standardize(X)
     T, M = to_tensor(Z, ridx, slot, len(uniq))
-    ok = y >= 0
     w = fit(T[ok], M[ok], y[ok], l2=l2)
     return w, mu, sd, vc, int(ok.sum())
 
@@ -252,21 +274,8 @@ def main():
     st_mean_all = float(E["avg_st"].mean())
     fm_all = float(E["form"].mean())
     for kind in ("pre", "live"):
-        E_k = with_waku_course(E) if (kind == "live" and a.live_course == "waku") else E
-        course_col = "course" if kind == "live" else "waku"
-        vc = venue_course_table(E_k, course_col)
-        X, uniq, ridx, slot, y = design(E_k, kind, vc, st_mean_all, fm_all)
-        Z, mu, sd = standardize(X)
-        T, M = to_tensor(Z, ridx, slot, len(uniq))
-        ok = y >= 0
-        w = fit(T[ok], M[ok], y[ok], l2=a.l2)
-        out_model["models"][kind] = dict(
-            features=FEATURES[kind],
-            weights={f: dict(label=LABELS[f], w=float(wi), mean=float(mu[f]), sd=float(sd[f]),
-                             w_raw=float(wi / sd[f]))
-                     for f, wi in zip(FEATURES[kind], w)},
-            venue_course=vc,
-        )
+        w, mu, sd, vc, _ = fit_kind(E, kind, st_mean_all, a.l2, a.live_course, fm_all)
+        out_model["models"][kind] = model_entry(kind, w, mu, sd, vc)
     out_model["st_mean"] = st_mean_all
     out_model["form_mean"] = fm_all
     out_model["final_fit"] = [E["date"].min(), E["date"].max()]

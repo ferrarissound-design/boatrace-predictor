@@ -13,7 +13,7 @@ from .compare_places import complete, evaluate_variants, fit_places, inputs, int
 from .config import WORK
 from .features import venue_course_table
 from .model import to_tensor
-from .train import design, load, standardize
+from .train import design, load, standardize, winner_mask
 
 
 def pre_baseline(tr, history):
@@ -22,7 +22,7 @@ def pre_baseline(tr, history):
     x, keys, idx, slot, y = design(tr, "pre", vc, st, fm)
     z, mu, sd = standardize(x.join(history.loc[x.index]))
     t, mask = to_tensor(z, idx, slot, len(keys))
-    ok = y >= 0
+    ok = winner_mask(y)
     tree = train_tree(t[ok], mask[ok], y[ok], 150)
 
     def predict(frame):

@@ -9,7 +9,7 @@ from .compare_places import complete, evaluate_variants, fit_places, inputs
 from .config import WORK
 from .features import venue_course_table
 from .model import fit, softmax_masked, to_tensor, win_probs
-from .train import REFUND_CODES, design, load, standardize
+from .train import REFUND_CODES, design, excluded_labels, load, standardize, winner_mask
 
 
 def course_history(entries):
@@ -88,15 +88,16 @@ def run(races, entries, split="2025-12-05", rounds=150):
         base_width = len(x.columns)
         z, mu, sd = standardize(x.join(history.loc[x.index]), mu, sd)
         t, mask = to_tensor(z, idx, slot, len(keys))
-        ok = y >= 0
-        return t[ok], mask[ok], y[ok], keys[ok], mu, sd, base_width
+        ok = winner_mask(y)
+        return t[ok], mask[ok], y[ok], keys[ok], mu, sd, base_width, excluded_labels(y)
 
-    x, mask, y, _, mu, sd, width = matrix(tr)
+    x, mask, y, _, mu, sd, width, train_excluded = matrix(tr)
     # 欠測の補完には学習期間の平均を使う。
-    valid, active, target, keys, *_ = matrix(va.fillna(mu[["motor_2r", "boat_2r"]]), mu, sd)
+    valid, active, target, keys, *_, excluded = matrix(va.fillna(mu[["motor_2r", "boat_2r"]]), mu, sd)
     pay = races[races.date >= split].set_index("race_key").pay.map(json.loads).to_dict()
     refund = va[va.finish_code.str[0].isin(REFUND_CODES)].groupby("race_key").waku.apply(set).to_dict()
     report = dict(train=[tr.date.min(), tr.date.max()], validation=[va.date.min(), va.date.max()],
+                  train_excluded_labels=train_excluded, excluded_labels=excluded,
                   train_races=len(y), valid_races=len(target), waku1_acc=float((target == 0).mean()),
                   rounds=rounds, models={})
     predictions = {}
@@ -155,7 +156,7 @@ def export_candidate(entries, name, rounds):
             totals[f"{int(toban)}-{int(course)}"] = [int(v) for v in row]
     z, mu, sd = standardize(x)
     t, mask = to_tensor(z, idx, slot, len(keys))
-    ok = y >= 0
+    ok = winner_mask(y)
     tree = train_tree(t[ok], mask[ok], y[ok], rounds)
     return dict(name=name, totals=totals, training=[entries.date.min(), entries.date.max()],
                 features=list(x.columns), mean=mu.to_dict(), sd=sd.to_dict(),

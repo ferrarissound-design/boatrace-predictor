@@ -52,6 +52,45 @@ def stats(data, day):
                 last=successes[-1]["at"] if successes else None)
 
 
+def rank_info(version):
+    """順位付けは締切前の公開版の買い目と一緒に保存されたランクだけを使う。"""
+    phase = "live" if version.get("live") else "pre"
+    grade = version.get("confidence_" + phase)
+    if version.get("hold") or not version.get(phase) or grade not in ("S", "A", "B", "C"):
+        return {}
+    return dict(phase=phase, confidence=grade)
+
+
+def backfill_ranks(data, month):
+    """公開成績に朝・直前の区別とランクのみ補う。公開記録との不一致は上書きしない。"""
+    changed = 0
+    for date, day in month["days"].items():
+        rows = day.get("list", [])
+        if not any(r.get("published", {}).get("hit") for r in rows):
+            continue
+        batch = dict(date=date, audit_head=day["audit_head"],
+                     races=[dict(jcd=r["j"], rno=r["r"], deadline=r.get("deadline")) for r in rows])
+        releases = published(data, batch)
+        for row in rows:
+            saved = row.get("published")
+            if not saved:
+                continue
+            key = row["j"], row["r"]
+            stamp, run, version = releases[key]
+            if (saved["run"] != run or saved["at"] != stamp.isoformat(timespec="seconds")
+                    or saved["hold"] != version["hold"]):
+                raise ValueError(f"{date} {key} 公開記録が異なります")
+            info = rank_info(version)
+            if not info or not saved.get("hit"):
+                continue
+            if any(k in saved and saved[k] != value for k, value in info.items()):
+                raise ValueError(f"{date} {key} 既存のランクと一致しません")
+            if not info.keys() <= saved.keys():
+                saved.update(info)
+                changed += 1
+    return changed
+
+
 def coverage(batch, releases, finished, *, issues=None):
     """結果のあるレースを、締切前の最終公開版と手元の直前予想で分類する。"""
     counts = dict(published=0, unconfirmed=0, missing=0, held=0)
@@ -65,7 +104,7 @@ def coverage(batch, releases, finished, *, issues=None):
             continue
         check = race.get("live_check") or {}
         if shown.get("hold") or race.get("hold"):
-            code = "held"
+            code = "program" if shown.get("program_missing") or race.get("program_missing") else "held"
             counts["held"] += 1
         elif (race.get("live") and race.get("live_at") and
               dt.datetime.fromisoformat(race["live_at"]) < audit.deadline(batch["date"], race["deadline"])):

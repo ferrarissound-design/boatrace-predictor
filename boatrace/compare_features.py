@@ -31,7 +31,8 @@ from .features import (FEATURES_BASE, FORM_ALPHA, LABELS, POINTS, finish_points,
                        setsu_form, venue_course_table)
 from .features import form_ema as _form_ema
 from .model import fit, picks, settle, winning_payout, to_tensor, win_probs
-from .train import REFUND_CODES, load, standardize, with_waku_course
+from .train import (REFUND_CODES, excluded_labels, load, race_labels, standardize,
+                    winner_mask, with_waku_course)
 
 WDIR_PRIOR = 300.0      # 風向係数の縮小（風速^2 の仮想合計）
 BETS = ("win", "place", "exacta", "quinella", "trifecta")
@@ -109,11 +110,7 @@ def tensor(E: pd.DataFrame, kind: str, extras: tuple, ctx: dict, mu=None, sd=Non
     E = E[~E["finish_code"].str.startswith("K")]
     X = build(E, kind, extras, ctx)
     Z, mu, sd = standardize(X, mu, sd)
-    uniq, ridx = np.unique(E["race_key"].to_numpy(), return_inverse=True)
-    slot = E["waku"].to_numpy() - 1
-    win = (E["finish"] == 1).to_numpy()
-    y = np.full(len(uniq), -1)
-    y[ridx[win]] = slot[win]
+    uniq, ridx, slot, y = race_labels(E)
     T, M = to_tensor(Z, ridx, slot, len(uniq))
     return T, M, y, uniq, list(X.columns), mu, sd
 
@@ -121,7 +118,7 @@ def tensor(E: pd.DataFrame, kind: str, extras: tuple, ctx: dict, mu=None, sd=Non
 # ------------------------------------------------------------ 評価
 def score(P, y, keys, pay, refund):
     """レースごとの結果（1着的中・対数損失・各券種の的中と払戻）と、自信度の帯ごとの集計。"""
-    ok = y >= 0
+    ok = winner_mask(y)
     rows = []
     for i in np.flatnonzero(ok):
         key = keys[i]
@@ -239,12 +236,14 @@ def run(R, E, valid_from: str, l2=1.0, variants=VARIANTS, log=print):
         for extras in vs:
             t0 = time.time()
             T, M, y, _, cols, mu, sd = tensor(tr, kind, extras, ctx)
-            ok = y >= 0
+            ok = winner_mask(y)
             w = fit(T[ok], M[ok], y[ok], l2=l2)
             Tv, Mv, yv, keys, _, _, _ = tensor(va_k, kind, extras, ctx, mu, sd)
             df = score(win_probs(Tv, Mv, w), yv, keys, pay, refund)
             res = summary(df)
             res["train_races"] = int(ok.sum())
+            res["train_excluded_labels"] = excluded_labels(y)
+            res["excluded_labels"] = excluded_labels(yv)
             res["confidence_bands"] = bands(df)
             res["weights"] = {c: dict(label=LABELS.get(c) or EXTRA_LABELS.get(c, c), w=round(float(x), 4))
                               for c, x in sorted(zip(cols, w), key=lambda kv: -abs(kv[1]))}
