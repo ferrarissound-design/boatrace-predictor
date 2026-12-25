@@ -1,5 +1,5 @@
 // ページ本体はキャッシュ優先（裏で取り直して次回から新しい版に）、data/*.json はネットワーク優先
-const VERSION = "v32";
+const VERSION = "v33";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 // 同じ GitHub Pages 配下の別アプリと Cache Storage を共有する。管理対象はこのスコープだけ。
@@ -23,6 +23,17 @@ async function saveData(request, response) {
   const cache = await caches.open(DATA_CACHE);
   const previous = await cache.match(request);
   if (previous && response.headers.get("ETag") && response.headers.get("ETag") === previous.headers.get("ETag")) return;
+  // 公開の切り替え中や遅い別タブから届いた別版で保存済みの月別成績を上書きしない。
+  const month = new URL(request.url).pathname.match(/\/history\/(\d{4}-\d{2})\.json$/)?.[1];
+  if (month) {
+    const index = await cache.match(self.registration.scope + "data/history/index.json");
+    const version = index && (await index.json()).month_versions?.[month];
+    if (version) {
+      const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+      const actual = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
+      if (actual !== version) return;
+    }
+  }
   if (previous && /\/(today|history\/index)\.json$/.test(new URL(request.url).pathname)) {
     const stamp = d => Date.parse(d.attempted_at || d.fetched_at || d.updated_at);
     const old = await previous.clone().json();

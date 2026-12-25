@@ -36,13 +36,15 @@ def snapshot(release, current):
     stamp, _, version = release
     info = dict(at=stamp.isoformat(timespec="seconds"))
     if version.get("hold"):
+        if version.get("program_missing"):
+            info["program_missing"] = True
         return dict(info, state="held")
     hit = version.get("live") or version.get("pre")
     if not hit:
         return dict(state="missing")
     if audit.projection(current) == version:
         return dict(info, state="same")
-    return dict(info, state="snapshot", hit=hit, live=bool(version.get("live")),
+    return dict(info, **publication.rank_info(version), state="snapshot", hit=hit, live=bool(version.get("live")),
                 p=version.get("live_p") or version.get("pre_p"),
                 value_picks=version.get("value_picks"), return_picks=version.get("return_picks"),
                 return_method=version.get("return_method"), odds_at=version.get("odds_at"),
