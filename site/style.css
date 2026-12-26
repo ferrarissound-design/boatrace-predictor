@@ -157,3 +157,14 @@ footer .src { font-size: 11px; margin-top: 6px; }
 .tri-plan summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 .tri-list { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .tri-list:not(:empty) { margin-bottom: 8px; }
+
+.trial > summary { font-weight: 700; color: var(--accent); }
+.trial summary { cursor: pointer; }
+.trial h3 { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.trial h4 { margin: 12px 0 2px; font-size: 13px; }
+.trial details, .trial p { margin: 8px 0; font-size: 13px; }
+.trial .sub { font-size: 12px; }
+.trial-progress { display: flex; gap: 14px; padding: 6px 0; }
+.trial-progress div { flex: 1; font-size: 13px; font-variant-numeric: tabular-nums; }
+.trial-progress progress { width: 100%; height: 10px; display: block; accent-color: var(--accent); }
+.trial-status { color: var(--accent); font-size: 13px; font-weight: 600; }

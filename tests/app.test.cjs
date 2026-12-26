@@ -945,3 +945,155 @@ test("締切時点別の公開数、未到達理由、比較からの除外件�
   assert.match(legacy,/オッズ取得時/);
   assert.match(legacy,/2Rは着順比較から除外/);
 });
+
+// ワーカーを作り直し、メモリが消えた後に Cache Storage だけで復元できるかを確認する。
+function offlineWorker(storage) {
+  const scope="https://example.org/boat/", handlers={};
+  const url=req=>req.url||req;
+  const cache={
+    match:async req=>storage.get(url(req))?.clone(),
+    put:async(req,res)=>storage.set(url(req),res),
+    keys:async()=>[...storage.keys()].map(url=>new Request(url)),
+    delete:async req=>storage.delete(url(req))
+  };
+  const self={registration:{scope},addEventListener:(k,f)=>handlers[k]=f};
+  let network;
+  vm.runInNewContext(fs.readFileSync("site/sw.js","utf8"),{
+    URL,Response,Request,ArrayBuffer,self,crypto:webcrypto,caches:{open:async()=>cache},
+    fetch:async()=>{if (!network) throw Error("offline");return network;}
+  });
+  return {
+    async request(path,body) {
+      network=body===undefined ? null : new Response(body);
+      let done,result;
+      handlers.fetch({request:new Request(scope+path),waitUntil:p=>done=p,respondWith:p=>result=p});
+      await done;
+      return result;
+    },
+    async message(data,source=scope) {
+      let done;
+      handlers.message({source:{url:source},data,waitUntil:p=>done=p});
+      await done;
+    }
+  };
+}
+
+test("初回の表示はSWの起動を待たず、取得済みデータを一度だけ保存してオフラインで復元",async()=>{
+  const storage=new Map(), sw=offlineWorker(storage), posts=[];
+  const path="data/today.json";
+  const today={date:"2026-12-26",attempted_at:"2026-12-26T09:00:00+09:00",venues:[]};
+  let activate,fetches=0;
+  const worker={register:async()=>{},ready:new Promise(resolve=>{activate=resolve;})};
+  const context=vm.createContext({navigator:{serviceWorker:worker},document:{getElementById(){}},
+    AbortController,TextDecoder,setTimeout,clearTimeout,fetch:async()=>{fetches++;return Response.json(today);}});
+  const js=fs.readFileSync("site/app.js","utf8");
+  vm.runInContext(js.slice(0,js.indexOf("function deadlineDate")),context);
+  const read=()=>vm.runInContext('getJSON("data/today.json",{})',context);
+  assert.equal((await read()).date,today.date);
+  assert.equal(storage.size,0);
+  activate({active:{postMessage:(msg,transfer)=>posts.push(sw.message(structuredClone(msg,{transfer})))}});
+  await new Promise(resolve=>setImmediate(resolve));
+  await Promise.all(posts);
+  assert.equal(fetches,1);
+  assert.equal(posts.length,1);
+  const offline=await offlineWorker(storage).request(path);
+  assert.equal(offline.headers.get("X-Offline"),"1");
+  assert.deepEqual(await offline.json(),today);
+  worker.controller={};
+  await read();
+  assert.equal(posts.length,1);
+});
+
+test("全月の版が揃うまで前回の一式を維持し、再起動後も更新を再開できる",async()=>{
+  const storage=new Map(), index="data/history/index.json";
+  const months=["2026-11","2026-12"], path=m=>"data/history/"+m+".json";
+  const body=(month,n)=>JSON.stringify({month,days:{},n});
+  const meta=n=>JSON.stringify({months,updated_at:"2026-12-26T0"+n+":00:00+09:00",
+    month_versions:Object.fromEntries(months.map(m=>[m,sha256(body(m,n))]))});
+  const check=async n=>{
+    const {request}=offlineWorker(storage);
+    assert.equal(await (await request(index)).text(),meta(n));
+    for (const m of months) assert.equal(await (await request(path(m))).text(),body(m,n));
+  };
+  const {request}=offlineWorker(storage);
+  await request(index,meta(1));
+  for (const m of months) await request(path(m),body(m,1));
+  await check(1);
+  await request(index,meta(2));
+  await request(path(months[0]),body(months[0],2));
+  await request(path(months[1]),body(months[1],1));
+  await check(1);
+  await offlineWorker(storage).request(path(months[1]),body(months[1],2));
+  await check(2);
+  assert.equal(storage.size,3);
+  await request(index,JSON.stringify({months,updated_at:"2026-12-26T02:10:00+09:00",month_versions:{}}));
+  await check(2);
+  // 同一内容の月を再取得せず、目録の更新だけで切り替えられる。
+  const newer=meta(2).replace("02:00:00","03:00:00");
+  await request(index,newer);
+  await request(index,meta(1));
+  assert.equal(await (await request(index)).text(),newer);
+});
+
+test("旧SWの保存済み成績は新版の月別データの照合が終わるまで利用できる",async()=>{
+  const root="https://example.org/boat/", index="data/history/index.json", path="data/history/2026-12.json";
+  const month='{"month":"2026-12","days":{}}';
+  const meta=body=>JSON.stringify({months:["2026-12"],month_versions:{"2026-12":sha256(body)}});
+  const storage=new Map([[root+index,new Response(meta(month))],[root+path,new Response(month)]]);
+  const {request}=offlineWorker(storage);
+  await request(index,meta(month+"\n"));
+  assert.equal(await (await request(index)).text(),meta(month));
+  assert.equal(await (await request(path)).text(),month);
+  await request(path,month+"\n");
+  assert.equal(await (await request(index)).text(),meta(month+"\n"));
+  assert.equal(await (await request(path)).text(),month+"\n");
+  assert.equal(storage.size,2);
+});
+
+test("オッズ比較は方式別の対象・判定・払戻差を表示し、旧版の払戻を補完しない",()=>{
+  const {run}=screen();
+  const days = {"2026-12-26":{list:[
+    {j:18,r:1,o:"2-1-3",hit_diff_v1:{first:230,tri:1980,conditional:1980}},
+    {j:5,r:3,o:"1-4-5",hit_diff_v1:{conditional:-2020}}]}};
+  const entry = {first_hits:.6,tri_hits:.45,first_loss:1.11,tri_loss:3.23};
+  const report = {min_days:14,min_races:1000,days:14,races:1400,paid_races:1250,eligible:true,
+    current:entry,blend:{...entry,tri_roi:.825},market:entry,
+    conditional:{races:600,days:6,changed:2,days_won:1,days_lost:1,current_hits:251,trial_hits:251,
+      current_yen:300000,trial_yen:299960}};
+  const html = run(`challengerCard(${JSON.stringify(days)},${JSON.stringify(report)})`);
+  assert.match(html,/採用候補（未反映）/);
+  assert.match(html,/あと8日・400R/);
+  assert.match(html,/新案だけ 1R ／ 現行だけ 1R/);
+  assert.match(html,/徳山 1R/);
+  assert.match(html,/\+1,980円/);
+  assert.match(html,/-2,020円/);
+  assert.match(html,/払戻記録がそろう1250R/);
+  assert.match(html,/82.5%/);
+  assert.match(html,/83.3%/);
+  assert.doesNotMatch(html,/NaN|undefined|Infinity/);
+  assert.equal(run("challengerCard({})"),"");
+  const waiting=run("challengerCard({}, {min_days:14,min_races:1000,days:0,races:0,conditional:{days:0,races:0}})");
+  assert.match(waiting,/確定結果を待っています/);
+  assert.doesNotMatch(waiting,/NaN|undefined|Infinity/);
+});
+
+test("単勝の過去の再計算は固定期間の公開版と区別し、欠けた日の実績を推測しない",()=>{
+  const {run}=screen();
+  const days = {};
+  for (let d of [23,24,25]) days["2026-12-"+d]={win_blend_v1:{n:110,live:{hits:60},blend:{hits:61}}};
+  const html = run(`replayComparison(${JSON.stringify(days)})`);
+  assert.match(html,/再計算.*411.*250.*254/);
+  assert.match(html,/当時の公開版.*330.*180.*183/);
+  delete days["2026-12-25"];
+  assert.equal(run(`replayComparison(${JSON.stringify(days)})`),"");
+});
+
+test("速報の判定を保留した理由を一覧と詳細に表示する",()=>{
+  const {app,run}=screen();
+  run(DAY+`TODAY.venues[0].races[0].result_pending="multiple";Date.now=()=>deadlineDate(TODAY.date,"20:10");tick()`);
+  assert.match(app.innerHTML,/複数の的中組を確認中/);
+  run('location.hash="#/race/7/1";tick()');
+  assert.match(app.innerHTML,/速報の的中判定は保留/);
+  assert.doesNotMatch(app.innerHTML,/不的中/);
+  assert.equal(run('pendingResult({result:{},result_pending:"invalid"})'),"");
+});

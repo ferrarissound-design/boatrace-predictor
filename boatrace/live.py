@@ -16,6 +16,7 @@ import unicodedata
 from . import http
 from .config import CACHE, OFFICIAL
 from .features import setsu_stats
+from .model import refunded_bet
 
 
 def _clean(s: str) -> str:
@@ -191,28 +192,45 @@ GRADE_CLASS = {"is-SGa": "SG", "is-SGb": "SG", "is-G1a": "G1", "is-G1b": "G1",
                "is-G2a": "G2", "is-G2b": "G2", "is-G3a": "G3", "is-G3b": "G3", "is-ippan": "一般"}
 
 
+def _pay_result(parts):
+    """速報は単一の組番と払戻を確認できたときだけ採点。複数組は翌日のKで照合する。"""
+    texts = [unicodedata.normalize("NFKC", _clean(p)) for p in parts]
+    labels = [re.sub(r"\s+", "", t) for t in texts]
+    orders = [re.findall(r'numberSet1_number[^"]*">([^<]*)</span>', p) for p in parts]
+    nums = [unicodedata.normalize("NFKC", n.strip()) for n in orders[0]]
+    # 人気の数字を払戻の末尾に取り込まない。カンマ位置の破損も金額に変換しない。
+    amounts = [t for t in texts if "¥" in t]
+    result = dict(order=None, yen=None, pop=None, note=None)
+    if any(orders[1:]) or len(nums) >= 6 or len(amounts) > 1 or any("同着" in t for t in labels):
+        result["pending"] = "multiple"
+    elif not nums and any(re.fullmatch(r"(?:レース|開催|競走)?中止|打ち?切り?", t) for t in labels):
+        result["cancelled"] = True
+    elif any("特払" in t for t in labels):
+        result["pending"] = "special"
+    elif any(refunded_bet(t) for t in labels):
+        # 2026-12-18 芦屋10R は組番欄に6・1の2艇があっても、3連単欄は不成立。
+        result["pending"] = "refund"
+    elif nums or amounts:
+        yen = re.fullmatch(r"¥\s*([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)\s*円?", amounts[0]) if amounts else None
+        if len(nums) != 3 or len(set(nums)) != 3 or not set(nums) <= set("123456") or not yen:
+            result["pending"] = "invalid"
+        else:
+            pop = texts[2] if len(texts) > 2 else ""
+            result.update(order="-".join(nums), yen=int(yen[1].replace(",", "")),
+                          pop=int(pop) if pop.isdecimal() else None,
+                          note=None if pop.isdecimal() else (pop or None))
+    return result
+
+
 def parse_pay(s: str) -> dict:
     """{(jcd, rno): {"order": "1-3-4" or None, "yen": int|None, "pop": int|None, "note": str|None}}
     と {jcd: grade}。"""
-    res = {}
     cells = re.findall(r'<td class="([^"]*)" data-href="/owpc/pc/race/raceresult\?rno=(\d+)&(?:amp;)?jcd=(\d+)[^"]*">(.*?)</td>',
                        s, re.S)
     by = {}
     for cls, rno, jcd, inner in cells:
         by.setdefault((int(jcd), int(rno)), []).append(inner)
-    for key, parts in by.items():
-        nums = re.findall(r'numberSet1_number[^"]*">(\d)</span>', parts[0]) if parts else []
-        yen = re.search(r"&yen;([\d,]+)", "".join(parts))
-        texts = [_clean(p) for p in parts]
-        pop = texts[2] if len(texts) > 2 else ""
-        res[key] = dict(
-            order="-".join(nums) if len(nums) == 3 else None,
-            yen=int(yen.group(1).replace(",", "")) if yen else None,
-            pop=int(pop) if pop.isdigit() else None,
-            note=None if pop.isdigit() else (pop or None),
-        )
-        if not nums and any(re.fullmatch(r"(?:レース|開催|競走)?中止|打ち?切り?", re.sub(r"\s+", "", t)) for t in texts):
-            res[key]["cancelled"] = True
+    res = {key: _pay_result(parts) for key, parts in by.items()}
     grades = {}
     heads = re.findall(r'table1_areaType ([^"]*)"></p>.*?text_place1_(\d\d)\.png', s, re.S)
     for cls, jcd in heads:
