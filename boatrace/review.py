@@ -18,13 +18,15 @@ def archive():
 
 
 def interval(daily, decimals=1):
-    """日を単位に復元抽出し、合計値÷合計件数で区間を求める。"""
+    """日を単位に復元抽出し、合計値÷合計件数で区間を求める。decimals=None なら丸めない。"""
     if len(daily) < 5 or sum(n > 0 for n, _ in daily.values()) < 5:
         return None
-    a = np.array(list(daily.values()), dtype=float)
+    # 追記・再集計の順番によらず、同じ乱数で同じ日を引く。
+    a = np.array([daily[d] for d in sorted(daily)], dtype=float)
     indices = np.random.default_rng(37).integers(len(a), size=(5000, len(a)))
     n, paid = a[indices].sum(axis=1).T
-    return np.percentile(paid[n > 0]/n[n > 0], [2.5, 97.5]).round(decimals).tolist()
+    bounds = np.percentile(paid[n > 0]/n[n > 0], [2.5, 97.5])
+    return (bounds if decimals is None else bounds.round(decimals)).tolist()
 
 
 def price_forecasts(audit_scores):

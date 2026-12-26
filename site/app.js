@@ -3,7 +3,8 @@ const BET_NAMES = { win: "単勝", place: "複勝", exacta: "2連単", quinella:
 const $app = document.getElementById("app");
 let TODAY = null;
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+const worker = navigator.serviceWorker;
+const registered = worker?.register("sw.js").then(() => worker.ready).catch(() => null);
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const pct = (p, d = 1) => (p * 100).toFixed(d) + "%";
@@ -20,23 +21,29 @@ async function getJSON(path, source, {version, cache = "no-cache"} = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
+    const firstVisit = registered && !worker.controller;
     const r = await fetch(path, { cache, signal: controller.signal });
     if (!r.ok) throw new Error(path + " " + r.status);
     if (r.headers.get("X-Offline")) source.cached = true;
     if (r.headers.get("X-Older-Response")) source.older = source.cached = true;
+    const bytes = firstVisit || version ? await r.arrayBuffer() : null;
     if (version) {
       // index は保存したファイル全体（空白・改行も含む）の SHA-256 を記録する。
       if (!globalThis.crypto?.subtle) {
         source.unverified = true;
       } else {
-        const bytes = await r.arrayBuffer();
         const digest = await crypto.subtle.digest("SHA-256", bytes);
         const actual = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
         if (actual !== version) throw new MonthVersionError(path);
-        return JSON.parse(new TextDecoder().decode(bytes));
       }
     }
-    return await r.json();
+    if (!bytes) return await r.json();
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    // 初回は SW が取得を仲介しない。表示を遅らせず、取得済みの内容を起動後に渡す。
+    if (firstVisit) registered.then(reg => {
+      reg?.active?.postMessage({type:"first-load", path, bytes}, [bytes]);
+    }).catch(() => {});
+    return data;
   } finally {
     clearTimeout(timeout);
   }
@@ -182,6 +189,12 @@ const HOLD_MSG = "選手交代を検知しました。最新情報を取得で�
 const programReason = r => esc(r.hold?.reason || "番組表の枠不足・重複");
 
 // ---------------------------------------------------------------- トップ
+function pendingResult(r) {
+  if (r.result || r.cancelled) return "";
+  return {multiple:"複数の的中組を確認中", invalid:"払戻情報を確認中",
+    refund:"不成立・返還を確認中", special:"特払いを確認中"}[r.result_pending] || "";
+}
+
 function renderHome() {
   setNav("home");
   const T = TODAY;
@@ -209,7 +222,7 @@ function renderHome() {
       <span class="rno">${showVenue ? esc(v.name) + " " : ""}${r.rno}R</span>
       <span class="dl">${r.deadline}${r.program_deadline && r.program_deadline !== r.deadline ? '<br><span class="tag hold">変更</span>' : ""}</span>
       <span class="pk">${r.live_update_failed && !done ? '<span class="tag hold">更新失敗</span> ' : ""}${confidence(r)}${pk}</span>
-      <span class="res">${done && !r.cancelled ? (r.result ? hitMark(r) : '<span class="sub">結果待ち</span>') : ""}</span>
+      <span class="res">${done && !r.cancelled ? (r.result ? hitMark(r) : `<span class="sub">${pendingResult(r) || "結果待ち"}</span>`) : ""}</span>
       ${age ? `<span class="tag hold age">${age}</span>` : ""}
     </a>`;
   };
@@ -493,7 +506,76 @@ function winBlendCard(r) {
     <tbody>${rows}</tbody></table><div class="sub">変化は朝から直前までの1着確率の差（ポイント）です。</div></details>`;
 }
 
-function winBlendStats(days) {
+const venueNames = ["","桐生","戸田","江戸川","平和島","多摩川","浜名湖","蒲郡","常滑","津","三国","びわこ","住之江",
+    "尼崎","鳴門","丸亀","児島","宮島","徳山","下関","若松","芦屋","福岡","唐津","大村"];
+
+function trialProgress(trial, days, races) {
+  const remaining = [[days-trial.days,"日"],[races-trial.races,"R"]].filter(([n])=>n>0);
+  const status = remaining.length ? "判定まであと"+remaining.map(([n,u])=>n+u).join("・")
+    : trial.eligible ? "採用候補（未反映）" : "判定条件に届かず";
+  const bar = (label,n,min) => `<div><span>${n.toLocaleString()} / ${min.toLocaleString()}${label}</span>
+    <progress aria-label="${label === "日" ? "比較日数" : "比較レース数"}" max="${min}" value="${Math.min(n,min)}"></progress></div>`;
+  return `<div class="trial-progress">${bar("日",trial.days,days)}${bar("R",trial.races,races)}</div>
+    <div class="trial-status">${status}</div>`;
+}
+
+function trialChanges(records, key, label) {
+  const changed = records.filter(([,r])=>r.hit_diff_v1[key]);
+  const gained = changed.filter(([,r])=>r.hit_diff_v1[key]>0).length;
+  const summary = `${label}　新案だけ ${gained}R ／ 現行だけ ${changed.length-gained}R`;
+  if (!changed.length) return `<div class="sub">${summary}</div>`;
+  const rows = changed.slice(0, 30).map(([d,r])=>[d.slice(2).replaceAll("-","/"),
+    (venueNames[r.j] || r.j)+" "+r.r+"R",r.o,money(r.hit_diff_v1[key])]);
+  return `<details><summary>${summary}</summary>
+    <div class="sub">的中が分かれた直近${rows.length}R。払戻差は新案から現行を引いた金額です。</div>
+    ${accuracyTable(["日付","レース","着順","払戻差"],rows)}</details>`;
+}
+
+function challengerCard(days, report) {
+  if (!report?.conditional) return "";
+  const records = Object.keys(days).sort().reverse().flatMap(d =>
+    (days[d].list || []).filter(r=>r.hit_diff_v1).map(r=>[d,r]));
+  const progress = t => trialProgress(t,report.min_days,report.min_races);
+  const compare = (type,label) => {
+    const rows = [["current","現行"],["blend","半々"],["market","オッズ"]].map(([key,title])=>{
+      const row = report[key], roi = row[type+"_roi"];
+      return [title,pct(row[type+"_hits"]),roi==null?"－":pct(roi),row[type+"_loss"].toFixed(4)];
+    });
+    return `<h4>${label}</h4>${accuracyTable(["方式","的中率","回収率","対数損失"],rows)}
+      ${trialChanges(records,type,label.split(" ")[0])}`;
+  };
+  const t = report.conditional;
+  const row = (name,label) => [label,t[name+"_hits"]+"R",pct(t[name+"_hits"]/t.races),pct(t[name+"_yen"]/(600*t.races))];
+  return `<details class="card trial"><summary>直前予想とオッズの比較　${report.races}R</summary>
+    <p class="sub">締切前の最終公開版に保存した予想を翌日に照合。1点100円で比較し、返還・同着・特払い・データ不足を除きます。買い目は自動で切り替わりません。</p>
+    <h3>モデルとオッズを半々にした場合</h3>
+    ${progress(report)}
+    ${report.races ? compare("tri","3連単 6点")+compare("first","単勝 1点") : '<p class="sub">比較できる確定結果を待っています。</p>'}
+    <p class="sub">全120通りのオッズから計算した確率と直前モデルの確率を平均。対数損失は小さいほど良好です。
+      ${report.paid_races < report.races ? `回収率と的中の内訳は払戻記録がそろう${report.paid_races}Rのみ。` : ""}</p>
+    <h3>3連単の6点目だけを入れ替えた場合</h3>
+    ${progress(t)}
+    <p class="sub">6点すべての1着がモデルの本命で、オッズから見た別の艇の1着確率が本命より10ポイント以上高いとき、その艇が1着の最人気の組に変更します。</p>
+    ${t.races ? `<p>変更 ${t.changed}R ／ 比較対象 ${t.races}R</p>
+      <div class="sub">的中数で新案が上回った日 ${t.days_won}日、下回った日 ${t.days_lost}日</div>
+      ${accuracyTable(["方式","的中","的中率","回収率"],[row("current","現行"),row("trial","新案")])}
+      ${trialChanges(records,"conditional","3連単")}` : '<p class="sub">新案を保存したレースの確定結果を待っています。</p>'}
+    <details><summary>採用候補の条件</summary><p class="sub">方式ごとに${report.min_days}日・${report.min_races.toLocaleString()}R以上を集め、同じレースでの差を日単位の95%区間で判定します。半々の案は単勝・3連単の的中率がどちらも悪化せず一方以上が改善し、両方の対数損失も悪化しないこと。6点目の案は変更しなかったレースも含めて3連単の的中率が改善し、新案が勝った日も有意に多いことが条件です（同数の日を除く両側符号検定、5%水準）。</p></details>
+  </details>`;
+}
+
+// docs/VALIDATION.md の固定期間。検証後に合成した参考値は将来の採用判定に混ぜない。
+function replayComparison(days) {
+  const period = ["2026-12-23","2026-12-24","2026-12-25"].map(d=>days[d]?.win_blend_v1);
+  if (!period.every(x=>x?.n)) return "";
+  const total = fn => period.reduce((s,x)=>s+fn(x),0);
+  return `<details><summary>過去の再計算と当時の公開版</summary>
+    <p class="sub">2026年12月23〜25日、単勝1点の的中数。再計算は当時の朝・直前の確率を後から合成した参考値です。合成案の保存状況や返還などの除外条件により対象レースが異なります。</p>
+    ${accuracyTable(["検証方法","対象","直前","合成"],[["再計算",411,250,254],
+      ["当時の公開版",total(x=>x.n),total(x=>x.live.hits),total(x=>x.blend.hits)]])}</details>`;
+}
+
+function winBlendStats(days, byDate) {
   const entries = days.map(d => d.win_blend_v1).filter(x => x?.n);
   if (!entries.length) return "";
   const sum = fn => entries.reduce((s,x) => s+fn(x), 0);
@@ -505,7 +587,8 @@ function winBlendStats(days) {
   return `<details class="card"><summary>1着の合成予想を検証　${n}R</summary>
     <p class="sub">朝25%・直前75%の合成で直前の本命が変わったのは${sum(x=>x.changed)}R。合成だけ的中 ${sum(x=>x.blend_only)}R、直前だけ的中 ${sum(x=>x.live_only)}R。</p>
     ${accuracyTable(["方式","的中","的中率","対数損失","回収率"],rows)}
-    <div class="sub">締切前の最終公開版に3方式がそろった同じレースで比較。単勝各1点100円換算。欠場・交代・返還・単勝の同着や特払いは除きます。対数損失は実際に勝った艇に高い確率を付けるほど小さくなります。</div></details>`;
+    <div class="sub">締切前の最終公開版に3方式がそろった同じレースで比較。単勝各1点100円換算。欠場・交代・返還・単勝の同着や特払いは除きます。対数損失は実際に勝った艇に高い確率を付けるほど小さくなります。</div>
+    ${byDate ? replayComparison(byDate) : ""}</details>`;
 }
 
 function insideCard(r) {
@@ -561,7 +644,8 @@ function renderRace(jcd, rno) {
         return `<a href="#/race/${v.jcd}/${x.rno}" class="${x.rno === r.rno ? "on" : ""} ${xd ? "done" : ""} ${x.live ? "lv" : ""}">${x.rno}R</a>`;
       }).join("")}</div>`
     : "";
-  const nav = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}`;
+  const nav = statusBanner(TODAY) + `<div class="detail-top"><a class="back" href="#/">← 今日の一覧</a>${nextLink}</div>${rtab}
+    ${pendingResult(r) ? `<div class="banner warn">${pendingResult(r)}。速報の的中判定は保留しています。</div>` : ""}`;
   const done = !!r.result || now >= deadlineDate(TODAY.date, r.deadline);
   if (r.program_missing && !r.cancelled) {
     $app.innerHTML = nav + `<div class="card"><h3>${esc(v.name)} ${r.rno}R　予想保留</h3>
@@ -923,7 +1007,7 @@ async function renderStats() {
     const months = await Promise.all(idx.months.map(m => historyMonth(idx, m, source)));
     if (id !== view) return;
     const notice = source.cached ? '<div class="banner warn">保存済みの成績を表示しています。最新の記録が含まれない場合があります。</div>' : "";
-    const html = notice + (months.length ? statsHTML(months, idx.return_validation, idx.delivery, idx.pending)
+    const html = notice + (months.length ? statsHTML(months, idx.return_validation, idx.delivery, idx.pending, idx.hit_challenger_v1)
       : pendingCard(idx.pending) + deliveryCard([],idx.delivery) + '<div class="empty">まだ成績の記録がありません（翌朝から記録されます）</div>');
     comparisonData = idx.return_validation?.portfolios;
     displayStats(html);
@@ -1380,14 +1464,12 @@ function liveCoverage(days, current) {
 
 function pendingCard(pending) {
   if (!pending?.length) return "";
-  const venues = ["","桐生","戸田","江戸川","平和島","多摩川","浜名湖","蒲郡","常滑","津","三国","びわこ","住之江",
-    "尼崎","鳴門","丸亀","児島","宮島","徳山","下関","若松","芦屋","福岡","唐津","大村"];
   return `<details class="card" open><summary>成績の照合待ち　${pending.length}日分</summary>
     <p class="sub">照合が済むまで成績を確定せず、選手の平均ST・調子は古い日から順に反映します。</p>
     ${pending.map(d=>`<p><strong>${esc(d.date)}</strong>　${esc(d.reason)}</p>
       <div class="sub">${d.retry_at ? "再取得可能 "+fmtTime(d.retry_at)+" 以降　" : ""}${d.applied_through ? "選手データは"+esc(d.applied_through)+"まで反映" : ""}</div>
       ${d.races?.length ? `<details><summary>未確認のレース　${d.races.length}R</summary>
-        ${d.races.map(x=>`<p class="sub">${esc(venues[x.jcd] || x.jcd)} ${esc(x.rno)}R　${esc(x.reason)}</p>`).join("")}</details>` : ""}`).join("")}</details>`;
+        ${d.races.map(x=>`<p class="sub">${esc(venueNames[x.jcd] || x.jcd)} ${esc(x.rno)}R　${esc(x.reason)}</p>`).join("")}</details>` : ""}`).join("")}</details>`;
 }
 
 function publicationWindows(days, current) {
@@ -1511,15 +1593,16 @@ function pollingInterval(now) {
   return near ? 30000 : 300000;
 }
 
-function statsHTML(months, report, delivery, pending) {
+function statsHTML(months, report, delivery, pending, challenger) {
   const days = {};
   months.forEach((M) => Object.assign(days, M.days));
   const all = Object.values(days);
   let h = `<h2>成績（予想した買い目を100円ずつ買った場合）</h2>
     <div class="sub" style="padding:0 4px 6px">各欄の上が的中率（1点でも当たったレースの割合）、下が回収率。</div>`;
   h += pendingCard(pending);
+  h += challengerCard(days, challenger);
   h += triStats(all);
-  h += winBlendStats(all);
+  h += winBlendStats(all, days);
   h += insideStats(all);
   h += deliveryCard(all, delivery);
   h += executionCard(report?.execution);

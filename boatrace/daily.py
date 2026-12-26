@@ -726,9 +726,14 @@ def refresh_results(T: dict):
     for v, r in pend:
         x = p["results"].get((v["jcd"], r["rno"]))
         if x and x.get("cancelled"):
+            r.pop("result_pending", None)
             r["cancelled"] = True
             continue
+        if x and x.get("pending"):
+            r["result_pending"] = x["pending"]
+            continue
         if x and x["order"]:
+            r.pop("result_pending", None)
             r["result"] = dict(order=x["order"], trifecta_yen=x["yen"], pop=x["pop"], note=x["note"],
                                hits=None if r.get("program_missing") else quick_hits(r["picks"], x["order"]),
                                hits_pre=quick_hits(r["pred_pre"]["picks"], x["order"]) if r.get("pred_pre") else None,
@@ -837,8 +842,10 @@ def _score_public(day, rec, release, pay, ref):
             rec["published"][mode] = _add(out[mode], picks, pay, ref)
     if version.get("win_blend_v1"):
         win_blend.score(day.setdefault("win_blend_v1", {}), version, pay, ref)
-    if version.get("hit_challenger_v1"):
-        hit_challenger.score(day.setdefault("hit_challenger_v1", {}), version, pay, ref, rec.get("o"))
+    if version.get("hit_challenger_v1") and version.get("odds_at") and version["odds_at"] <= iso(stamp):
+        diff = hit_challenger.score(day.setdefault("hit_challenger_v1", {}), version, pay, ref, rec.get("o"))
+        if diff:
+            rec["hit_diff_v1"] = diff
     if version.get("tri_v1") and version.get("live") and version.get("odds_at"):
         rec["tri_v1"] = trifecta.score(version["tri_v1"], pay, ref)
     trial = version.get("trial")
@@ -912,7 +919,7 @@ def settle_day(P: dict, status=None) -> bool:
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         return defer(f"競走成績の解析失敗（{type(exc).__name__}）", malformed=True)
     if issues or (not races and not cancelled):
-        return defer("競走成績に不足・重複があります", issues, malformed=True)
+        return defer("競走成績に不足・重複・不一致があります", issues, malformed=True)
     invalid.unlink(missing_ok=True)
     retry.unlink(missing_ok=True)
     try:
@@ -930,8 +937,11 @@ def settle_day(P: dict, status=None) -> bool:
         k = (e["jcd"], e["rno"])
         if e["finish_code"][0] in ("F", "L", "K"):
             refund.setdefault(k, set()).add(e["waku"])
-        if e["finish"] in (1, 2, 3):
-            order.setdefault(k, {})[e["finish"]] = e["waku"]
+        rank = e["finish"]
+        if rank in (1, 2, 3):
+            # 同着を最後に読んだ艇の単独着順として記録しない。精算は全払戻行を使う。
+            places = order.setdefault(k, {})
+            places[rank] = None if rank in places else e["waku"]
     month_p = DATA / "history" / f"{P['date'][:7]}.json"
     H = jload(month_p, dict(month=P["date"][:7], days={}))
     w1 = lambda: dict(races=0, hits=0, ret=0)
@@ -984,7 +994,7 @@ def settle_day(P: dict, status=None) -> bool:
         if pre is None and lv is None:
             continue
         ref = refund.get(k, set())
-        o = order.get(k, {})
+        o = {rank: boat for rank, boat in order.get(k, {}).items() if boat is not None}
         rec = dict(j=r["jcd"], r=r["rno"], deadline=r.get("deadline"), verified=k in verified,
                    uncertainty=r.get("uncertainty"), places_pre=r.get("places_pre"),
                    places_live=r.get("places_live"), l=int(lv is not None), h=int(bool(r.get("hold"))),
@@ -1338,7 +1348,17 @@ def run(now_override: dt.datetime | None = None) -> dict:
     # 月ごとの内容が変わった時だけ成績画面で取り直せるようにする。
     versions = {path.stem: hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted((DATA / "history").glob("????-??.json"))}
+    comparison = None
+    try:
+        prior = jload(DATA / "history" / "index.json", {})
+        if prior.get("month_versions") == versions:
+            comparison = prior.get("hit_challenger_v1")
+        if not comparison:
+            comparison = hit_challenger.report(DATA)
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        warnings.append(f"的中率の比較を保留: {exc}")
     jsave(DATA / "history" / "index.json", dict(months=list(versions), month_versions=versions,
+                                              hit_challenger_v1=comparison,
                                               rank_schema=int(ranks_ready),
                                               updated_at=iso(now), return_validation=report,
                                               delivery=delivery, pending=pending_status))

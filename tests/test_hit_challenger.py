@@ -93,3 +93,55 @@ def test_audit_and_published_score(env):
     assert daily.settle_day(batch)
     day = daily.jload(env.data/"history/2026-12.json")["days"][DATE]
     assert day["hit_challenger_v1"]["races"] == 1
+
+
+def test_sixth_pick_is_saved_before_settlement_without_changing_published_picks():
+    p = [.80, .08, .05, .03, .02, .02]
+    m = harville(p)
+    res = dict(markets=(m, p), picks=picks(p, m))
+    base = [x["combo"] for x in res["picks"]["trifecta"]]
+    odds = odds_table()
+    odds["trifecta"]["2-1-3"] = 1.5
+    trial = hc.forecast(res, odds, "09:40")
+    assert trial["conditional_v1"] == base[:5] + ["2-1-3"]
+    assert [x["combo"] for x in res["picks"]["trifecta"]] == base
+    v = dict(live=dict(trifecta=base, win=["1"]), live_at="09:38", odds_at="09:40", hit_challenger_v1=trial)
+    out = {}
+    for order, yen, delta in (("2-1-3", 1500, 1500), (base[5], 840, -840), (base[0], 600, 0)):
+        pay = dict(win=[dict(combo=order[0], yen=210)], trifecta=[dict(combo=order, yen=yen)])
+        diff = hc.score(out, v, pay, set(), order)
+        assert diff.get("conditional", 0) == delta
+        assert diff.get("tri", 0) == delta
+    assert out["conditional"] == dict(races=3, changed=3, current_hits=2, trial_hits=2,
+                                      current_yen=1440, trial_yen=2100)
+    result = hc.summarize({"d": out})
+    assert result["current"]["tri_roi"] == pytest.approx(.8)
+    assert result["blend"]["tri_roi"] == pytest.approx(2100/1800)
+    assert result["current"]["first_roi"] == pytest.approx(420/300)
+    assert result["paid_races"] == 3
+
+    # 旧版、または保存した6点とルールが一致しない場合は6点目の試験に加えない。
+    for saved in (None, base):
+        trial["conditional_v1"] = saved
+        hc.score(out, v, pay, set(), order)
+    assert out["races"] == 5 and out["conditional"]["races"] == 3
+
+
+def test_published_trial_reaches_the_index_and_reports_actual_differences(env):
+    from conftest import results
+    env.before[4, 1] = before()
+    env.odds[4, 1] = odds_table()
+    env.odds[4, 1]["trifecta"]["6-5-4"] = 1.1
+    daily.run(at("07:00"))
+    daily.run(at("09:45"))
+    publication.record(env.data, "ok", at("09:45"), at("09:46"), True)
+    env.results = results(order=(6, 5, 4))
+    env.k_text = "K"
+    daily.run(at("07:00", "2026-12-07"))
+    report = daily.jload(env.data / "history/index.json")["hit_challenger_v1"]
+    assert report == hc.report(env.data)
+    assert report["races"] == report["conditional"]["races"] == 1
+    assert report["blend"]["tri_roi"] == 2.5
+    rec = daily.jload(env.data / "history/2026-12.json")["days"][DATE]["list"][0]
+    assert rec["hit_diff_v1"]["tri"] == 1500
+    assert rec["published"]["hit"]["trifecta"] == [6, 0, 0]
