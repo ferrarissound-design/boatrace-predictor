@@ -67,25 +67,8 @@
     "accepted": false
   },
   "scenario": {
-    "current": "2026-12-13",
-    "candidate": "2026-12-20",
-    "validation": [
-      "2026-12-21",
-      "2026-12-27"
-    ],
-    "races": 1118,
-    "metrics": {
-      "current": {
-        "loss": 1.2204874001954078,
-        "hits": 630,
-        "first_loss": 1.166210662282192
-      },
-      "candidate": {
-        "loss": 1.2145619340655067,
-        "hits": 637,
-        "first_loss": 1.1630652794781646
-      }
-    },
-    "accepted": true
+    "current": "2026-12-20",
+    "accepted": false,
+    "reason": "insufficient_new_days"
   }
 }
