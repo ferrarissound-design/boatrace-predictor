@@ -1,5 +1,5 @@
 {
-  "latest": "2026-12-20",
+  "latest": "2026-12-27",
   "missing": [
     {
       "date": "2026-12-05",
@@ -14,76 +14,76 @@
   ],
   "pre": {
     "current": "2026-12-04",
-    "candidate": "2026-12-16",
+    "candidate": "2026-12-20",
     "validation": [
-      "2026-12-17",
-      "2026-12-20"
+      "2026-12-21",
+      "2026-12-27"
     ],
-    "races": 618,
-    "days": 4,
+    "races": 1118,
+    "days": 7,
     "metrics": {
       "current": {
-        "hits": 245,
-        "hit_pct": 39.64401294498382,
-        "roi_pct": 76.0814455231931,
-        "log_loss": 3.7414984358454824,
-        "first_hits": 366
+        "hits": 502,
+        "hit_pct": 44.90161001788909,
+        "roi_pct": 79.9180083482409,
+        "log_loss": 3.6549170792870393,
+        "first_hits": 668
       },
       "candidate": {
-        "hits": 243,
-        "hit_pct": 39.320388349514566,
-        "roi_pct": 75.04045307443366,
-        "log_loss": 3.741670619493259,
-        "first_hits": 365
+        "hits": 500,
+        "hit_pct": 44.72271914132379,
+        "roi_pct": 79.05784138342278,
+        "log_loss": 3.6553860087550683,
+        "first_hits": 673
       }
     },
     "accepted": false
   },
   "live": {
-    "current": "2026-12-04",
-    "candidate": "2026-12-16",
+    "current": "2026-12-16",
+    "candidate": "2026-12-24",
     "validation": [
-      "2026-12-17",
-      "2026-12-20"
+      "2026-12-25",
+      "2026-12-27"
     ],
-    "races": 618,
-    "days": 4,
+    "races": 500,
+    "days": 3,
     "metrics": {
       "current": {
-        "hits": 261,
-        "hit_pct": 42.23300970873787,
-        "roi_pct": 82.65102481121899,
-        "log_loss": 3.713237131590562,
-        "first_hits": 365
+        "hits": 222,
+        "hit_pct": 44.4,
+        "roi_pct": 80.19333333333333,
+        "log_loss": 3.684942163626157,
+        "first_hits": 302
       },
       "candidate": {
-        "hits": 262,
-        "hit_pct": 42.394822006472495,
-        "roi_pct": 83.03128371089537,
-        "log_loss": 3.7110062060789626,
-        "first_hits": 366
+        "hits": 223,
+        "hit_pct": 44.6,
+        "roi_pct": 80.85666666666667,
+        "log_loss": 3.683208208442709,
+        "first_hits": 301
       }
     },
-    "accepted": true
+    "accepted": false
   },
   "scenario": {
-    "current": "2026-12-04",
-    "candidate": "2026-12-13",
+    "current": "2026-12-13",
+    "candidate": "2026-12-20",
     "validation": [
-      "2026-12-14",
-      "2026-12-20"
+      "2026-12-21",
+      "2026-12-27"
     ],
-    "races": 1102,
+    "races": 1118,
     "metrics": {
       "current": {
-        "loss": 1.2221456790788772,
-        "hits": 624,
-        "first_loss": 1.160296583038754
+        "loss": 1.2204874001954078,
+        "hits": 630,
+        "first_loss": 1.166210662282192
       },
       "candidate": {
-        "loss": 1.2180006954834401,
-        "hits": 627,
-        "first_loss": 1.1547898161395205
+        "loss": 1.2145619340655067,
+        "hits": 637,
+        "first_loss": 1.1630652794781646
       }
     },
     "accepted": true
