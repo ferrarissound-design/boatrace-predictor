@@ -70,8 +70,10 @@ def test_next_run_is_chained_even_after_failure():
     assert nx["permissions"]["actions"] == "write"
     assert nx["timeout-minutes"] * 60 > 5 * 3600            # 夜の待ち（最大5時間）が入る
     assert "boatrace.chain" in step(nx, "boatrace.chain")["run"]
-    run = step(nx, "dispatches")["run"]
-    assert "daily.yml/dispatches" in run and "inputs[wait_only]" in run
+    dispatch = step(nx, "boatrace.dispatch_retry")
+    assert dispatch["env"]["NEXT_RUSH"] == "${{ steps.plan.outputs.rush }}"
+    assert dispatch["env"]["NEXT_WAIT_ONLY"] == "${{ steps.plan.outputs.wait_only }}"
+    assert "continue-on-error" not in dispatch
 
 
 def test_retrain_cache_is_kept_alive():

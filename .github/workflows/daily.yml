@@ -186,6 +186,6 @@ jobs:
       - name: 次の回を起動する
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/daily.yml/dispatches" \
-            -f ref="${GITHUB_REF_NAME}" -f "inputs[rush]=${{ steps.plan.outputs.rush }}" -f "inputs[wait_only]=${{ steps.plan.outputs.wait_only }}"
+          NEXT_RUSH: ${{ steps.plan.outputs.rush }}
+          NEXT_WAIT_ONLY: ${{ steps.plan.outputs.wait_only }}
+        run: python -m boatrace.dispatch_retry
